@@ -72,6 +72,7 @@ public unsafe sealed class GravityTouchFixService(
 
             core.Event.OnMapLoad += OnMapReset;
             core.Event.OnMapUnload += OnMapUnload;
+            AttachEndTouchHook();
             _installed = true;
 
             logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
@@ -152,7 +153,6 @@ public unsafe sealed class GravityTouchFixService(
     {
         _gravityMap.Clear();
         _entityGravityCache.Clear();
-        DetachEndTouchHook();
     }
 
     private void OnPrecache(nint pEntityKv)
@@ -170,7 +170,6 @@ public unsafe sealed class GravityTouchFixService(
             return;
 
         _gravityMap[hash] = NativeCEntityKeyValues__GetFloat(pEntityKv, "gravity");
-        AttachEndTouchHook();
     }
 
     private bool HandleGravityTouching(nint pEntity, nint pOther)
@@ -208,7 +207,7 @@ public unsafe sealed class GravityTouchFixService(
 
     private void OnEndTouchPost(ref EndTouchEntityPostContext ctx)
     {
-        if (_gravityMap.Count == 0 || _setGravityScaleFunc is null)
+        if (_setGravityScaleFunc is null)
             return;
 
         try
@@ -218,15 +217,15 @@ public unsafe sealed class GravityTouchFixService(
             if (trigger is null || !trigger.IsValid || other is null || !other.IsValid)
                 return;
 
+            if (!string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
+                return;
+
             var handleRaw = trigger.Entity?.EntityHandle.Raw ?? 0u;
-            if (handleRaw == 0u || (!_entityGravityCache.ContainsKey(handleRaw) &&
-                !string.Equals(trigger.DesignerName, "trigger_gravity", StringComparison.Ordinal)))
+            if ((handleRaw == 0u || !_entityGravityCache.ContainsKey(handleRaw)) &&
+                !string.Equals(trigger.DesignerName, "trigger_gravity", StringComparison.Ordinal))
             {
                 return;
             }
-
-            if (!string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
-                return;
 
             var pawn = other.As<CCSPlayerPawn>();
             if (!pawn.IsPlayerAlive())

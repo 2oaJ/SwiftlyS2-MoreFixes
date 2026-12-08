@@ -19,6 +19,7 @@ public unsafe sealed class ShufflePlayerPhysicsSimFixService(
     private const int UntouchFlag = 0x10;
 
     private readonly ManagedDetour<CVPhys2World_GetTouchingListDelegate> _detour = new();
+    private TouchLinked[] _untouchScratch = [];
     private uint _randomState = (uint)Environment.TickCount;
     private bool _callbackFailureLogged;
 
@@ -51,6 +52,7 @@ public unsafe sealed class ShufflePlayerPhysicsSimFixService(
     protected override void OnDisable()
     {
         _callbackFailureLogged = false;
+        _untouchScratch = [];
         _detour.Detach();
     }
 
@@ -63,23 +65,44 @@ public unsafe sealed class ShufflePlayerPhysicsSimFixService(
 
             var span = new Span<TouchLinked>((void*)list->Base, list->Count);
 
-            // 原地分区：非 untouch 元素前置到 [0, touchingCount)，零托管数组分配与原生重建
+            // 先只读统计 touching 数量：<= 1 时不改动原列表顺序（保留单 Touch 与 End 的原序）
             int touchingCount = 0;
             for (int i = 0; i < span.Length; i++)
             {
                 if (!span[i].IsUntouching)
-                {
-                    if (i != touchingCount)
-                        (span[touchingCount], span[i]) = (span[i], span[touchingCount]);
-
                     touchingCount++;
-                }
             }
 
             if (touchingCount <= 1)
                 return;
 
-            // 原地 Fisher-Yates 洗牌
+            int untouchCount = span.Length - touchingCount;
+            if (untouchCount > 0)
+            {
+                if (_untouchScratch.Length < untouchCount)
+                    Array.Resize(ref _untouchScratch, untouchCount);
+
+                // 紧凑前移 touching 并按原相对顺序暂存 End，零 RemoveAll/AddToTail
+                int writeTouch = 0;
+                int writeUntouch = 0;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (span[i].IsUntouching)
+                    {
+                        _untouchScratch[writeUntouch++] = span[i];
+                    }
+                    else
+                    {
+                        if (i != writeTouch)
+                            span[writeTouch] = span[i];
+                        writeTouch++;
+                    }
+                }
+
+                _untouchScratch.AsSpan(0, untouchCount).CopyTo(span[touchingCount..]);
+            }
+
+            // 对 [0, touchingCount) 原地 Fisher-Yates 洗牌
             for (int i = touchingCount - 1; i > 0; i--)
             {
                 int j = (int)(NextRandom() % (uint)(i + 1));

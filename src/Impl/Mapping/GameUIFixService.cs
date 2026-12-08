@@ -44,7 +44,9 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
     private readonly List<uint> _scratchKeys = [];
 
     private Guid? _roundPrestartId;
-    private bool _hooksAttached;
+    private bool _mapUnloadAttached;
+    private bool _disconnectedAttached;
+    private bool _acceptInputAttached;
     private bool _worldUpdateAttached;
     private int _worldUpdateCounter;
 
@@ -54,16 +56,28 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
 
     protected override void OnEnable()
     {
-        if (_hooksAttached)
-            return;
-
         try
         {
-            Core.Event.OnMapUnload += OnMapUnload;
-            Core.Event.OnClientDisconnected += OnClientDisconnected;
-            Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
-            _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
-            _hooksAttached = true;
+            if (!_mapUnloadAttached)
+            {
+                Core.Event.OnMapUnload += OnMapUnload;
+                _mapUnloadAttached = true;
+            }
+
+            if (!_disconnectedAttached)
+            {
+                Core.Event.OnClientDisconnected += OnClientDisconnected;
+                _disconnectedAttached = true;
+            }
+
+            if (!_acceptInputAttached)
+            {
+                Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
+                _acceptInputAttached = true;
+            }
+
+            if (!_roundPrestartId.HasValue)
+                _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
         }
         catch
         {
@@ -77,12 +91,22 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
         DetachWorldUpdate();
         ClearAllTrackedStates();
 
-        if (_hooksAttached)
+        if (_mapUnloadAttached)
         {
             Core.Event.OnMapUnload -= OnMapUnload;
+            _mapUnloadAttached = false;
+        }
+
+        if (_disconnectedAttached)
+        {
             Core.Event.OnClientDisconnected -= OnClientDisconnected;
+            _disconnectedAttached = false;
+        }
+
+        if (_acceptInputAttached)
+        {
             Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInputHook;
-            _hooksAttached = false;
+            _acceptInputAttached = false;
         }
 
         if (_roundPrestartId.HasValue)
