@@ -1,189 +1,161 @@
 ﻿using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Memory;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
-using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
-namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
+namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
+
+/// <summary>
+/// TriggerPush 触摸修复实现（开启 cs2f_use_old_push 时生效，关闭时摘除 Hook 零开销）。
+/// </summary>
+public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<TriggerPushTouchFixService> logger)
+    : ToggleableGameFixServiceBase(core, logger)
 {
-    /// <summary>
-    /// TriggerPush触摸修复实现
-    /// </summary>
-    public class TriggerPushTouchFixService(
-        ISwiftlyCore core) : ITriggerPushTouchFixService
+    private delegate void TriggerPushTouchDelegate(nint push, nint other);
+    private delegate bool PassesTriggerFiltersDelegate(nint trigger, nint entity);
+
+    private const int SolidFlagNotSolid = 0x0004;
+
+    private readonly ManagedDetour<TriggerPushTouchDelegate> _touchDetour = new();
+    private IUnmanagedFunction<PassesTriggerFiltersDelegate>? _passesTriggerFilters;
+
+    public override string ServiceName => "TriggerPushTouchFix";
+    protected override string ConVarName => "cs2f_use_old_push";
+    protected override string ConVarDescription => "使用csgo push";
+
+    protected override void OnInstall()
     {
-        private delegate void TriggerPushTouchContext(nint push, nint other);
+        Core.Event.OnMapUnload += OnMapUnload;
+    }
 
-        public string ServiceName => "TriggerPushTouchFix";
+    protected override void OnUninstall()
+    {
+        Core.Event.OnMapUnload -= OnMapUnload;
+    }
 
-        private readonly ILogger _logger = core.Logger;
-        private readonly IConVar<bool> _cvarUseOldPush = core.ConVar.CreateOrFind("cs2f_use_old_push", "使用csgo push", false, ConvarFlags.SERVER_CAN_EXECUTE);
-        private bool _useOldPush;
+    protected override void OnEnable()
+    {
+        var vtable = Core.Memory.GetVTableAddress("server", "CBaseTrigger");
+        var offset = Core.GameData.GetOffset("CBaseTrigger::PassesTriggerFilters");
+        if (!vtable.HasValue || vtable.Value == 0 || offset < 0)
+            throw new InvalidOperationException("无法解析 CBaseTrigger::PassesTriggerFilters。");
 
-        private Guid? _hookId;
-        private IUnmanagedFunction<TriggerPushTouchContext>? _hook;
+        _passesTriggerFilters = Core.Memory.GetUnmanagedFunctionByVTable<PassesTriggerFiltersDelegate>(vtable.Value, offset)
+            ?? throw new InvalidOperationException("无法创建 CBaseTrigger::PassesTriggerFilters 调用句柄。");
 
-        public unsafe delegate bool PassesTriggerFiltersDelegate(nint trigger, nint entity);
-        private IUnmanagedFunction<PassesTriggerFiltersDelegate>? _passesTriggerFiltersObject;
-
-        public void Install()
+        try
         {
-            try
+            _touchDetour.AttachBySignature(Core, "TriggerPush_Touch", next => (push, other) =>
             {
-                var function = core.Memory.GetUnmanagedFunctionByAddress<TriggerPushTouchContext>(
-                    core.GameData.GetSignature("TriggerPush_Touch"));
-
-                _hookId = function.AddHook((next) => (push, other) =>
+                if (push == 0 || other == 0)
                 {
-                    var push1 = core.Memory.ToSchemaClass<CTriggerPush>(push);
-                    var other1 = core.Memory.ToSchemaClass<CBaseEntity>(other);
-                    if (push1 == null || !push1.IsValid || other1 == null || !other1.IsValid)
-                    {
-                        next()(push, other);
-                        return;
-                    }
+                    next()(push, other);
+                    return;
+                }
 
-                    ProcessTriggerPushTouch(push1, other1, next);
-                });
+                var pushEntity = Core.Memory.ToSchemaClass<CTriggerPush>(push);
+                var otherEntity = Core.Memory.ToSchemaClass<CBaseEntity>(other);
+                if (pushEntity is null || !pushEntity.IsValid || otherEntity is null || !otherEntity.IsValid)
+                {
+                    next()(push, other);
+                    return;
+                }
 
-                _hook = function;
-                _useOldPush = _cvarUseOldPush.Value;
-
-                core.Event.OnMapUnload += OnMapUnload;
-                core.Event.OnConVarValueChanged += OnConVarValueChanged;
-
-                _logger.LogInformation($"{ServiceName} installed successfully");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError($"Failed to install {ServiceName}: {ex.Message}");
-                throw;
-            }
+                ProcessTriggerPushTouch(pushEntity, otherEntity, next);
+            });
         }
-
-        public void Uninstall()
+        catch
         {
-            if (_hookId.HasValue && _hook != null)
-            {
-                _hook.RemoveHook(_hookId.Value);
-                _logger.LogInformation($"{ServiceName} uninstalled");
-            }
-
-            core.Event.OnMapUnload -= OnMapUnload;
-            core.Event.OnConVarValueChanged -= OnConVarValueChanged;
+            _passesTriggerFilters = null;
+            throw;
         }
+    }
 
-        private void ProcessTriggerPushTouch(CTriggerPush pPush, CBaseEntity pOther, Func<TriggerPushTouchContext> next)
+    protected override void OnDisable()
+    {
+        try
         {
-            uint spawnFlags = pPush.Spawnflags;
-            bool isPushOnce = (spawnFlags & 0x80) != 0;
-            bool triggerOnStartTouch = pPush.TriggerOnStartTouch;
-
-            if (!_useOldPush || isPushOnce || triggerOnStartTouch)
-            {
-                next()(pPush.Address, pOther.Address);
-                return;
-            }
-
-            MoveType_t moveType = pOther.ActualMoveType;
-
-            if (moveType == MoveType_t.MOVETYPE_VPHYSICS)
-            {
-                next()(pPush.Address, pOther.Address);
-                return;
-            }
-
-            if (moveType == MoveType_t.MOVETYPE_NONE ||
-                moveType == MoveType_t.MOVETYPE_PUSH ||
-                moveType == MoveType_t.MOVETYPE_NOCLIP)
-                return;
-
-            var collisionProp = pOther.Collision;
-            if (collisionProp == null)
-                return;
-
-            const int FSOLID_NOT_SOLID = 0x0004;
-            const SolidType_t SOLID_NONE = SolidType_t.SOLID_NONE;
-
-            var solidType = collisionProp.SolidType;
-            var solidFlags = collisionProp.SolidFlags;
-
-            if (solidType == SOLID_NONE || (solidFlags & FSOLID_NOT_SOLID) != 0)
-                return;
-
-            if (!PassesTriggerFilters(pPush, pOther))
-                return;
-
-            var sceneNode = pOther.CBodyComponent?.SceneNode;
-            if (sceneNode == null || sceneNode.Parent != null)
-                return;
-
-            var vecPushDir = pPush.PushDirEntitySpace;
-            var matTransform = pPush.CBodyComponent!.SceneNode!.EntityToWorldTransform();
-
-            VectorRotate(vecPushDir, matTransform, out Vector vecAbsDir);
-
-            float speed = pPush.Speed;
-            var vecPush = vecAbsDir * speed;
-
-            var flags = (Flags_t)pOther.Flags;
-            if ((flags & Flags_t.FL_BASEVELOCITY) != 0)
-            {
-                vecPush += pOther.BaseVelocity;
-            }
-
-            if (vecPush.Z > 0 && (flags & Flags_t.FL_ONGROUND) != 0)
-            {
-                pOther.SetGroundEntity(null);
-                var origin = pOther.AbsOrigin!.Value;
-                var newOrigin = new Vector(origin.X, origin.Y, origin.Z + 1.0f);
-                pOther.Teleport(newOrigin, null, null);
-            }
-
-            pOther.BaseVelocity = vecPush;
-            pOther.BaseVelocityUpdated();
-
-            pOther.Flags = (uint)(flags | Flags_t.FL_BASEVELOCITY);
-            pOther.FlagsUpdated();
+            _touchDetour.Detach();
         }
-
-        public bool PassesTriggerFilters(CBaseTrigger trigger, CBaseEntity entity)
+        finally
         {
-            var vtable = core.Memory.GetVTableAddress("server", "CBaseTrigger");
-            if (vtable is null)
-                return false;
+            _passesTriggerFilters = null;
+        }
+    }
 
-            _passesTriggerFiltersObject = core.Memory.GetUnmanagedFunctionByVTable<PassesTriggerFiltersDelegate>(
-                vtable.Value,
-                core.GameData.GetOffset("CBaseTrigger::PassesTriggerFilters"));
+    private void OnMapUnload(IOnMapUnloadEvent @event)
+    {
+        if (EnableConVar is not null)
+            EnableConVar.Value = EnableConVar.DefaultValue;
 
-            return _passesTriggerFiltersObject?.Call(trigger.Address, entity.Address) ?? false;
+        SetEnabledState(false);
+    }
+
+    private void ProcessTriggerPushTouch(CTriggerPush push, CBaseEntity other, Func<TriggerPushTouchDelegate> next)
+    {
+        bool isPushOnce = (push.Spawnflags & 0x80) != 0;
+        if (isPushOnce || push.TriggerOnStartTouch)
+        {
+            next()(push.Address, other.Address);
+            return;
         }
 
-        private void OnMapUnload(IOnMapUnloadEvent @event)
+        var moveType = other.ActualMoveType;
+        if (moveType == MoveType_t.MOVETYPE_VPHYSICS)
         {
-            _cvarUseOldPush.Value = _cvarUseOldPush.DefaultValue;
+            next()(push.Address, other.Address);
+            return;
         }
 
-        private void OnConVarValueChanged(IOnConVarValueChanged @event)
+        if (moveType is MoveType_t.MOVETYPE_NONE or MoveType_t.MOVETYPE_PUSH or MoveType_t.MOVETYPE_NOCLIP)
+            return;
+
+        var collision = other.Collision;
+        if (collision is null || collision.SolidType == SolidType_t.SOLID_NONE || (collision.SolidFlags & SolidFlagNotSolid) != 0)
+            return;
+
+        if (_passesTriggerFilters is null || !_passesTriggerFilters.Call(push.Address, other.Address))
+            return;
+
+        var otherNode = other.CBodyComponent?.SceneNode;
+        var pushNode = push.CBodyComponent?.SceneNode;
+        if (otherNode is null || otherNode.Parent is not null || pushNode is null)
+            return;
+
+        var matTransform = pushNode.EntityToWorldTransform();
+        VectorRotate(push.PushDirEntitySpace, matTransform, out var vecAbsDir);
+        var vecPush = vecAbsDir * push.Speed;
+
+        var flags = (Flags_t)other.Flags;
+        if ((flags & Flags_t.FL_BASEVELOCITY) != 0)
+            vecPush += other.BaseVelocity;
+
+        if (vecPush.Z > 0f && (flags & Flags_t.FL_ONGROUND) != 0)
         {
-            if (@event.ConVarName == "cs2f_use_old_push")
+            other.SetGroundEntity(null);
+            var origin = other.AbsOrigin;
+            if (origin.HasValue)
             {
-                _useOldPush = bool.Parse(@event.NewValue);
+                var pos = origin.Value;
+                other.Teleport(new Vector(pos.X, pos.Y, pos.Z + 1.0f), null, null);
             }
         }
 
-        private static void VectorRotate(in Vector inVec, in matrix3x4_t matrix, out Vector outVec)
+        other.BaseVelocity = vecPush;
+        other.BaseVelocityUpdated();
+        other.Flags = (uint)(flags | Flags_t.FL_BASEVELOCITY);
+        other.FlagsUpdated();
+    }
+
+    private static void VectorRotate(in Vector inVec, in matrix3x4_t matrix, out Vector outVec)
+    {
+        outVec = new Vector
         {
-            outVec = new Vector
-            {
-                X = inVec.X * matrix[0, 0] + inVec.Y * matrix[0, 1] + inVec.Z * matrix[0, 2],
-                Y = inVec.X * matrix[1, 0] + inVec.Y * matrix[1, 1] + inVec.Z * matrix[1, 2],
-                Z = inVec.X * matrix[2, 0] + inVec.Y * matrix[2, 1] + inVec.Z * matrix[2, 2]
-            };
-        }
+            X = inVec.X * matrix[0, 0] + inVec.Y * matrix[0, 1] + inVec.Z * matrix[0, 2],
+            Y = inVec.X * matrix[1, 0] + inVec.Y * matrix[1, 1] + inVec.Z * matrix[1, 2],
+            Z = inVec.X * matrix[2, 0] + inVec.Y * matrix[2, 1] + inVec.Z * matrix[2, 2]
+        };
     }
 }

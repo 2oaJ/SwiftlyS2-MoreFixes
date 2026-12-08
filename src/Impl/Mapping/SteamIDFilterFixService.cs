@@ -1,84 +1,81 @@
 ﻿using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.GameEventDefinitions;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2.Shared.SchemaDefinitions;
-using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl.Mapping;
 
-// reference: https://github.com/Source2ZE/CS2Fixes/pull/317/changes
-public class SteamIDFilterFixService : ISteamIDFilterFixService
+/// <summary>
+/// 为玩家 Pawn 与 Controller 添加 UnauthorizedSteamID 属性，供地图 filter 使用。
+/// </summary>
+public sealed class SteamIDFilterFixService(ISwiftlyCore core, ILogger<SteamIDFilterFixService> logger)
+    : ToggleableGameFixServiceBase(core, logger)
 {
-    private const string EnableConVarName = "sw_map_steamids_enable";
+    private Guid? _eventPlayerSpawnId;
+    private bool _authorizeAttached;
 
-    public string ServiceName => "SteamIDFilterFix";
+    public override string ServiceName => "SteamIDFilterFix";
+    protected override string ConVarName => "sw_map_steamids_enable";
+    protected override string ConVarDescription => "启用 steamid 过滤";
+    protected override bool DefaultEnabled => true;
 
-    private readonly ISwiftlyCore _core;
-    private readonly ILogger _logger;
-
-    private IConVar<bool>? _enableConVar;
-    private Guid _eventPlayerSpawn;
-
-    public SteamIDFilterFixService(ISwiftlyCore core, ILogger<SteamIDFilterFixService> logger)
-    {
-        _core = core;
-        _logger = logger;
-    }
-
-    public void Install()
+    protected override void OnEnable()
     {
         try
         {
-            _enableConVar = _core.ConVar.CreateOrFind(EnableConVarName, "启用 steamid 过滤", true, ConvarFlags.SERVER_CAN_EXECUTE);
+            if (!_authorizeAttached)
+            {
+                Core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
+                _authorizeAttached = true;
+            }
 
-            _core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
-
-            _eventPlayerSpawn = _core.GameEvent.HookPost<EventPlayerSpawn>(OnPlayerSpawnPost);
-
-            _logger.LogInformation("{ServiceName} 安装完成", ServiceName);
+            if (!_eventPlayerSpawnId.HasValue)
+                _eventPlayerSpawnId = Core.GameEvent.HookPost<EventPlayerSpawn>(OnPlayerSpawnPost);
         }
-        catch (Exception ex)
+        catch
         {
-            _logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
+            OnDisable();
             throw;
         }
     }
 
-    public void Uninstall()
+    protected override void OnDisable()
     {
-        try
+        if (_authorizeAttached)
         {
-            _core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize;
-
-            _core.GameEvent.Unhook(_eventPlayerSpawn);
-
-            _logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
+            Core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize;
+            _authorizeAttached = false;
         }
-        catch (Exception ex)
+
+        if (_eventPlayerSpawnId.HasValue)
         {
-            _logger.LogError(ex, "卸载 {ServiceName} 失败。", ServiceName);
+            var id = _eventPlayerSpawnId.Value;
+            _eventPlayerSpawnId = null;
+            Core.GameEvent.Unhook(id);
         }
     }
 
     private HookResult OnPlayerSpawnPost(EventPlayerSpawn @event)
     {
-        var hController = new CHandle<CCSPlayerController>(@event.UserIdController.Entity!.EntityHandle.Raw);
+        var entity = @event.UserIdController?.Entity;
+        if (entity is null)
+            return HookResult.Continue;
 
-        _core.Scheduler.NextTick(() =>
+        var hController = new CHandle<CCSPlayerController>(entity.EntityHandle.Raw);
+        Core.Scheduler.NextTick(() =>
         {
-            var controller = hController.Value;
-            if (controller == null)
-            {
+            if (!Installed || !Enabled)
                 return;
-            }
 
-            var player = controller.ToPlayer();
-            SetSteamIdAttribute(player);
+            var controller = hController.Value;
+            if (controller is null || !controller.IsValid)
+                return;
+
+            SetSteamIdAttribute(controller.ToPlayer());
         });
 
         return HookResult.Continue;
@@ -86,32 +83,24 @@ public class SteamIDFilterFixService : ISteamIDFilterFixService
 
     private void OnClientSteamAuthorize(IOnClientSteamAuthorizeEvent @event)
     {
-        var player = _core.PlayerManager.GetPlayer(@event.PlayerId);
-        SetSteamIdAttribute(player);
+        SetSteamIdAttribute(Core.PlayerManager.GetPlayer(@event.PlayerId));
     }
 
-    private void SetSteamIdAttribute(IPlayer? player)
+    private static void SetSteamIdAttribute(IPlayer? player)
     {
-        if (!_enableConVar!.Value)
-        {
+        if (player is null || !player.IsValid || player.IsFakeClient)
             return;
-        }
 
-        if (player == null || !player.IsValid || player.IsFakeClient)
-        {
+        var controller = player.Controller;
+        if (controller is null || !controller.IsValid)
             return;
-        }
 
-        var controller = player.Controller!;
         var pawn = controller.PlayerPawn.Value;
-        if (pawn == null)
-        {
+        if (!pawn.Valid())
             return;
-        }
 
-        var steamID = player.UnauthorizedSteamID.ToString();
-        pawn.AcceptInput("AddAttribute", steamID);
-        controller.AcceptInput("AddAttribute", steamID);
+        var steamId = player.UnauthorizedSteamID.ToString();
+        pawn.AcceptInput("AddAttribute", steamId);
+        controller.AcceptInput("AddAttribute", steamId);
     }
 }
-
