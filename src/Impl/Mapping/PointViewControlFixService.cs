@@ -399,11 +399,18 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
             return CHandle<CBaseEntity>.Invalid;
         }
 
-        if (vc.TargetCameraHandle.IsValid && string.Equals(vc.TargetCameraName, targetName, StringComparison.Ordinal))
+        if (vc.TargetCameraHandle.IsValid &&
+            !targetName.Contains('*') &&
+            string.Equals(vc.TargetCameraName, targetName, StringComparison.OrdinalIgnoreCase))
         {
             var cached = vc.TargetCameraHandle.Value;
-            if (cached is not null && cached.IsValid && cached.Collision is not null)
+            if (cached is not null &&
+                cached.IsValid &&
+                cached.Collision is not null &&
+                string.Equals(cached.Entity?.Name, targetName, StringComparison.OrdinalIgnoreCase))
+            {
                 return vc.TargetCameraHandle;
+            }
         }
 
         var target = GameFunctions.UTIL_FindEntityByName(null, targetName);
