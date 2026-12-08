@@ -1,49 +1,171 @@
 ﻿using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes;
 
-public static partial class GameFunctions
+public static class GameFunctions
 {
-    private const string GAMERESOURCESERVICESERVER_INTERFACE_VERSION = "GameResourceServiceServerV001";
+    private const string GameResourceServiceServerInterface = "GameResourceServiceServerV001";
 
-    private delegate nint CGameEntitySystem__FindEntityByName_t(nint pEntitySystem, nint pStartEntity, nint pszName, nint pSearchingEntity, nint pActivator, nint pCaller, nint pFilter);
+    private delegate nint CGameEntitySystem__FindEntityByName_t(
+        nint pEntitySystem,
+        nint pStartEntity,
+        nint pszName,
+        nint pSearchingEntity,
+        nint pActivator,
+        nint pCaller,
+        nint pFilter);
+
     private delegate nint CBaseEntity__SetGroundEntity_t(nint pEntity, nint pTargetEntity, nint pUnkEntity);
 
     private static ISwiftlyCore? _core;
     private static nint _pEntitySystem;
-    private static CGameEntitySystem__FindEntityByName_t? _fnCGameEntitySystem__FindEntityByName;
-    private static CBaseEntity__SetGroundEntity_t? _fnCBaseEntity__SetGroundEntity;
+    private static CGameEntitySystem__FindEntityByName_t? _fnFindEntityByName;
+    private static CBaseEntity__SetGroundEntity_t? _fnSetGroundEntity;
+    private static bool _entityFinderResolved;
+    private static bool _setGroundEntityResolved;
 
     public static void Setup(ISwiftlyCore core)
     {
         _core = core;
-        _fnCGameEntitySystem__FindEntityByName = Marshal.GetDelegateForFunctionPointer<CGameEntitySystem__FindEntityByName_t>(core.GameData.GetSignature("CGameEntitySystem_FindEntityByName"));
-        _fnCBaseEntity__SetGroundEntity = Marshal.GetDelegateForFunctionPointer<CBaseEntity__SetGroundEntity_t>(core.GameData.GetSignature("CBaseEntity::SetGroundEntity"));
-
-        unsafe
-        {
-            var offset_GameEntitySystem = core.GameData.GetOffset("GameEntitySystem");
-            var pGameResourceServiceServer = core.Memory.GetInterfaceByName(GAMERESOURCESERVICESERVER_INTERFACE_VERSION)!.Value;
-            _pEntitySystem = *(nint*)(pGameResourceServiceServer + offset_GameEntitySystem);
-        }
+        ResetResolvedState();
     }
 
-    public static CBaseEntity? UTIL_FindEntityByName(CEntityInstance? startEntity, string szName, CEntityInstance? searchingEntity = null, CEntityInstance? activator = null, CEntityInstance? caller = null, nint pFilter = 0)
+    public static void Reset()
     {
-        var pszName = Marshal.StringToHGlobalAnsi(szName);
-        var res = _fnCGameEntitySystem__FindEntityByName!(_pEntitySystem, startEntity?.Address ?? 0, pszName, searchingEntity?.Address ?? 0, activator?.Address ?? 0, caller?.Address ?? 0, pFilter);
-        if (res != 0)
+        _core = null;
+        ResetResolvedState();
+    }
+
+    private static void ResetResolvedState()
+    {
+        _pEntitySystem = 0;
+        _fnFindEntityByName = null;
+        _fnSetGroundEntity = null;
+        _entityFinderResolved = false;
+        _setGroundEntityResolved = false;
+    }
+
+    public static unsafe CBaseEntity? UTIL_FindEntityByName(
+        CEntityInstance? startEntity,
+        string szName,
+        CEntityInstance? searchingEntity = null,
+        CEntityInstance? activator = null,
+        CEntityInstance? caller = null,
+        nint pFilter = 0)
+    {
+        if (string.IsNullOrEmpty(szName) || !EnsureEntityFinder())
+            return null;
+
+        nint startAddr = startEntity?.Address ?? 0;
+        nint searchAddr = searchingEntity?.Address ?? 0;
+        nint actAddr = activator?.Address ?? 0;
+        nint callerAddr = caller?.Address ?? 0;
+
+        nint res;
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(szName.Length) + 1;
+        if (maxBytes <= 256)
         {
-            return _core!.EntitySystem.GetEntityByAddress(res)!.As<CBaseEntity>();
+            Span<byte> buf = stackalloc byte[256];
+            int written = Encoding.UTF8.GetBytes(szName, buf);
+            buf[written] = 0;
+            fixed (byte* pName = buf)
+            {
+                res = _fnFindEntityByName!(_pEntitySystem, startAddr, (nint)pName, searchAddr, actAddr, callerAddr, pFilter);
+            }
+        }
+        else
+        {
+            nint pszName = Marshal.StringToCoTaskMemUTF8(szName);
+            try
+            {
+                res = _fnFindEntityByName!(_pEntitySystem, startAddr, pszName, searchAddr, actAddr, callerAddr, pFilter);
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(pszName);
+            }
         }
 
-        return null;
+        if (res == 0)
+            return null;
+
+        return _core?.EntitySystem.GetEntityByAddress(res)?.As<CBaseEntity>();
     }
 
     public static void SetGroundEntity(this CBaseEntity ent, CBaseEntity? target)
     {
-        _fnCBaseEntity__SetGroundEntity!(ent.Address, target?.Address ?? 0, 0);
+        if (!EnsureSetGroundEntity())
+            return;
+
+        _fnSetGroundEntity!(ent.Address, target?.Address ?? 0, 0);
+    }
+
+    private static unsafe bool EnsureEntityFinder()
+    {
+        if (_entityFinderResolved)
+            return _fnFindEntityByName is not null && _pEntitySystem != 0;
+
+        _entityFinderResolved = true;
+        var core = _core;
+        if (core is null)
+            return false;
+
+        try
+        {
+            var sig = core.GameData.GetSignature("CGameEntitySystem_FindEntityByName");
+            if (sig == 0)
+                return false;
+
+            var offset = core.GameData.GetOffset("GameEntitySystem");
+            if (offset <= 0)
+                return false;
+
+            var pGameResourceService = core.Memory.GetInterfaceByName(GameResourceServiceServerInterface);
+            if (!pGameResourceService.HasValue || pGameResourceService.Value == 0)
+                return false;
+
+            var entitySystem = *(nint*)(pGameResourceService.Value + offset);
+            if (entitySystem == 0)
+                return false;
+
+            _fnFindEntityByName = Marshal.GetDelegateForFunctionPointer<CGameEntitySystem__FindEntityByName_t>(sig);
+            _pEntitySystem = entitySystem;
+            return true;
+        }
+        catch
+        {
+            _fnFindEntityByName = null;
+            _pEntitySystem = 0;
+            return false;
+        }
+    }
+
+    private static bool EnsureSetGroundEntity()
+    {
+        if (_setGroundEntityResolved)
+            return _fnSetGroundEntity is not null;
+
+        _setGroundEntityResolved = true;
+        var core = _core;
+        if (core is null)
+            return false;
+
+        try
+        {
+            var sig = core.GameData.GetSignature("CBaseEntity::SetGroundEntity");
+            if (sig == 0)
+                return false;
+
+            _fnSetGroundEntity = Marshal.GetDelegateForFunctionPointer<CBaseEntity__SetGroundEntity_t>(sig);
+            return true;
+        }
+        catch
+        {
+            _fnSetGroundEntity = null;
+            return false;
+        }
     }
 }

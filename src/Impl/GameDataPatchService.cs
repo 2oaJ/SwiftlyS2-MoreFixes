@@ -1,40 +1,61 @@
 ﻿using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Convars;
-using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
-namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
+namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
+
+/// <summary>
+/// GameData 补丁服务基类，通过 ConVar 动态应用与撤销补丁。
+/// </summary>
+public abstract class GameDataPatchService(ISwiftlyCore core, ILogger logger)
+    : ToggleableGameFixServiceBase(core, logger)
 {
-    /// <summary>
-    /// GameData补丁服务状态承载基类。
-    /// 具体补丁实现类只需要提供补丁名和对应的 ConVar。
-    /// </summary>
-    public abstract class GameDataPatchService(
-        ISwiftlyCore core,
-        ILogger logger) : IGameDataPatchService
+    private bool _patchApplied;
+
+    public abstract string PatchName { get; }
+    public override string ServiceName => $"GameDataPatch:{PatchName}";
+    protected override string ConVarDescription => $"启用 {PatchName} GameData 补丁。关闭会撤销已应用的补丁。";
+
+    protected override void OnEnable()
     {
-        protected ISwiftlyCore Core { get; } = core;
+        if (_patchApplied)
+            return;
 
-        protected ILogger Logger { get; } = logger;
+        if (!Core.GameData.HasPatch(PatchName))
+            throw new InvalidOperationException($"未找到 GameData 补丁 {PatchName}。");
 
-        ISwiftlyCore IGameDataPatchService.Core => Core;
-
-        ILogger IGameDataPatchService.Logger => Logger;
-
-        IConVar<bool>? IGameDataPatchService.EnableConVar { get; set; }
-
-        bool IGameDataPatchService.Installed { get; set; }
-
-        bool IGameDataPatchService.Enabled { get; set; }
-
-        bool IGameDataPatchService.PatchApplied { get; set; }
-
-        public abstract string PatchName { get; }
-
-        public abstract string ConVarName { get; }
-
-        public virtual bool DefaultEnabled => false;
-
-        public virtual string ConVarDescription => $"启用 {PatchName} GameData 补丁。关闭会撤销已应用的补丁。";
+        Core.GameData.ApplyPatch(PatchName);
+        _patchApplied = true;
+        Logger.LogInformation("{ServiceName} 已应用补丁 {PatchName}。", ServiceName, PatchName);
     }
+
+    protected override void OnDisable()
+    {
+        if (!_patchApplied)
+            return;
+
+        if (!Core.GameData.HasPatch(PatchName))
+            throw new InvalidOperationException($"未找到 GameData 补丁 {PatchName}。");
+
+        Core.GameData.RevertPatch(PatchName);
+        _patchApplied = false;
+        Logger.LogInformation("{ServiceName} 已撤销补丁 {PatchName}。", ServiceName, PatchName);
+    }
+}
+
+public sealed class ServerMovementUnlockPatchService(
+    ISwiftlyCore core,
+    ILogger<ServerMovementUnlockPatchService> logger) : GameDataPatchService(core, logger)
+{
+    public override string PatchName => "ServerMovementUnlock";
+    protected override string ConVarName => "sw_patch_server_movement_unlock_enable";
+    protected override bool DefaultEnabled => true;
+}
+
+public sealed class FixWaterFloorJumpPatchService(
+    ISwiftlyCore core,
+    ILogger<FixWaterFloorJumpPatchService> logger) : GameDataPatchService(core, logger)
+{
+    public override string PatchName => "FixWaterFloorJump";
+    protected override string ConVarName => "sw_patch_fix_water_floor_jump_enable";
+    protected override bool DefaultEnabled => true;
 }

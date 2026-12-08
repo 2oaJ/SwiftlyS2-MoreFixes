@@ -1,646 +1,494 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Events;
+using SwiftlyS2.Shared.GameEventDefinitions;
 using SwiftlyS2.Shared.GameHooks;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
-using SwiftlyS2.Shared.Players;
 using SwiftlyS2.Shared.SchemaDefinitions;
-using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
-namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl.Mapping
+namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl.Mapping;
+
+/// <summary>
+/// game_ui 修复服务（仅在有活跃 game_ui 跟踪状态时挂载 OnWorldUpdate）。
+/// </summary>
+public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService> logger)
+    : ToggleableGameFixServiceBase(core, logger)
 {
-    /// <summary>
-    /// game_ui 修复服务。
-    /// </summary>
-    public class GameUIFixService(
-        ISwiftlyCore core,
-        ILogger<GameUIFixService> logger) : IGameUIFixService
+    private const uint SpawnFlagFreezePlayer = 0x0020;
+    private const uint SpawnFlagJumpDeactivate = 0x0100;
+    private const uint EntityFlagAtControls = 1 << 6;
+
+    private const ulong ButtonAttack = 0x1;
+    private const ulong ButtonJump = 0x2;
+    private const ulong ButtonDuck = 0x4;
+    private const ulong ButtonForward = 0x8;
+    private const ulong ButtonBack = 0x10;
+    private const ulong ButtonUse = 0x20;
+    private const ulong ButtonMoveLeft = 0x200;
+    private const ulong ButtonMoveRight = 0x400;
+    private const ulong ButtonAttack2 = 0x800;
+    private const ulong ButtonSpeed = 0x10000;
+
+    private sealed class GameUIRuntimeState
     {
-        private const string EnableConVarName = "sw_gameuifix_enable";
+        public required CHandle<CBaseEntity> EntityHandle { get; init; }
+        public required CHandle<CCSPlayerPawn> PawnHandle { get; init; }
+        public required int PlayerId { get; init; }
+        public required ulong ButtonSnapshot { get; set; }
+        public required bool FreezeApplied { get; init; }
+        public int DeactivatePendingPolls { get; set; }
+    }
 
-        private const uint SpawnFlagFreezePlayer = 0x0020;
-        private const uint SpawnFlagJumpDeactivate = 0x0100;
+    private readonly Dictionary<uint, GameUIRuntimeState> _trackedGameUis = [];
+    private readonly List<uint> _scratchKeys = [];
 
-        private const ulong ButtonAttack = 0x1;
-        private const ulong ButtonJump = 0x2;
-        private const ulong ButtonDuck = 0x4;
-        private const ulong ButtonForward = 0x8;
-        private const ulong ButtonBack = 0x10;
-        private const ulong ButtonUse = 0x20;
-        private const ulong ButtonMoveLeft = 0x200;
-        private const ulong ButtonMoveRight = 0x400;
-        private const ulong ButtonAttack2 = 0x800;
-        private const ulong ButtonSpeed = 0x10000;
+    private Guid? _roundPrestartId;
+    private bool _hooksAttached;
+    private bool _worldUpdateAttached;
+    private int _worldUpdateCounter;
 
-        public string ServiceName => "GameUIFix";
+    public override string ServiceName => "GameUIFix";
+    protected override string ConVarName => "sw_gameuifix_enable";
+    protected override string ConVarDescription => "启用 game_ui 修复";
 
-        private readonly Dictionary<uint, GameUIRuntimeState> _trackedGameUis = new();
+    protected override void OnEnable()
+    {
+        if (_hooksAttached)
+            return;
 
-        private IConVar<bool>? _enableConVar;
-        private bool _enabled;
-        private bool _installed;
-        private bool _hooksAttached;
-        private int _worldUpdateCounter;
-
-        private sealed class GameUIRuntimeState
+        try
         {
-            public required CHandle<CBaseEntity> EntityHandle { get; init; }
-
-            public required int PlayerId { get; init; }
-
-            public required ulong ButtonSnapshot { get; set; }
-
-            public required bool FreezeApplied { get; init; }
-
-            public bool PendingDeactivate { get; set; }
-        }
-
-        public void Install()
-        {
-            try
-            {
-                if (_installed)
-                {
-                    logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
-                    return;
-                }
-
-                _enableConVar = core.ConVar.CreateOrFind(
-                    EnableConVarName,
-                    "启用 game_ui 修复",
-                    false,
-                    ConvarFlags.SERVER_CAN_EXECUTE);
-
-                _enabled = _enableConVar.Value;
-                core.Event.OnConVarValueChanged += OnConVarValueChanged;
-                UpdateHooks();
-
-                _installed = true;
-                logger.LogInformation("{ServiceName} 安装完成，当前启用状态: {Enabled}", ServiceName, _enabled);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-                throw;
-            }
-        }
-
-        public void Uninstall()
-        {
-            if (!_installed)
-            {
-                return;
-            }
-
-            try
-            {
-                core.Event.OnConVarValueChanged -= OnConVarValueChanged;
-                DetachHooks();
-                ClearAllTrackedStates();
-                _installed = false;
-                logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "卸载 {ServiceName} 失败。", ServiceName);
-            }
-        }
-
-        private void OnConVarValueChanged(IOnConVarValueChanged @event)
-        {
-            if (_enableConVar is null || @event.ConVarName != _enableConVar.Name)
-            {
-                return;
-            }
-
-            bool newValue;
-            try
-            {
-                newValue = bool.Parse(@event.NewValue);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
-                return;
-            }
-
-            if (_enabled == newValue)
-            {
-                return;
-            }
-
-            _enabled = newValue;
-            logger.LogInformation("{ServiceName} 开关切换为 {Enabled}", ServiceName, _enabled);
-            UpdateHooks();
-
-            if (!_enabled)
-            {
-                ClearAllTrackedStates();
-            }
-        }
-
-        private void UpdateHooks()
-        {
-            if (_enabled)
-            {
-                AttachHooks();
-            }
-            else
-            {
-                DetachHooks();
-            }
-        }
-
-        private void AttachHooks()
-        {
-            if (_hooksAttached)
-            {
-                return;
-            }
-
-            core.Event.OnWorldUpdate += OnWorldUpdate;
-            core.Event.OnMapUnload += OnMapUnload;
-            core.Event.OnClientDisconnected += OnClientDisconnected;
-
-            core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
-
+            Core.Event.OnMapUnload += OnMapUnload;
+            Core.Event.OnClientDisconnected += OnClientDisconnected;
+            Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
+            _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
             _hooksAttached = true;
         }
-
-        private void DetachHooks()
+        catch
         {
-            if (!_hooksAttached)
-            {
-                return;
-            }
+            OnDisable();
+            throw;
+        }
+    }
 
-            core.Event.OnWorldUpdate -= OnWorldUpdate;
-            core.Event.OnMapUnload -= OnMapUnload;
-            core.Event.OnClientDisconnected -= OnClientDisconnected;
+    protected override void OnDisable()
+    {
+        DetachWorldUpdate();
+        ClearAllTrackedStates();
 
-            core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInputHook;
-
+        if (_hooksAttached)
+        {
+            Core.Event.OnMapUnload -= OnMapUnload;
+            Core.Event.OnClientDisconnected -= OnClientDisconnected;
+            Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInputHook;
             _hooksAttached = false;
+        }
+
+        if (_roundPrestartId.HasValue)
+        {
+            var id = _roundPrestartId.Value;
+            _roundPrestartId = null;
+            Core.GameEvent.Unhook(id);
+        }
+    }
+
+    private void SyncWorldUpdateHook()
+    {
+        if (_trackedGameUis.Count > 0 && !_worldUpdateAttached)
+        {
+            Core.Event.OnWorldUpdate += OnWorldUpdate;
+            _worldUpdateAttached = true;
             _worldUpdateCounter = 0;
         }
-
-        private void OnEntityIdentityAcceptInputHook(ref AcceptInputEntityPreContext ctx)
+        else if (_trackedGameUis.Count == 0 && _worldUpdateAttached)
         {
-            try
-            {
-                if (!_enabled)
-                {
-                    return;
-                }
-
-                var entityInstance = ctx.Params.EntityInstance;
-                if (!IsGameUiEntity(entityInstance))
-                {
-                    return;
-                }
-
-                var inputName = ctx.Params.InputName;
-                if (string.Equals(inputName, "Activate", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (TryHandleActivate(entityInstance, ctx.Params.Activator))
-                    {
-                        ctx.SetHookResult(HookResult.Stop);
-                    }
-                }
-                else if (string.Equals(inputName, "Deactivate", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (TryHandleDeactivate(entityInstance))
-                    {
-                        ctx.SetHookResult(HookResult.Stop);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "{ServiceName} 处理 AcceptInput Hook 时发生异常。", ServiceName);
-            }
+            DetachWorldUpdate();
         }
+    }
 
-        private void OnWorldUpdate()
+    private void DetachWorldUpdate()
+    {
+        if (!_worldUpdateAttached)
+            return;
+
+        Core.Event.OnWorldUpdate -= OnWorldUpdate;
+        _worldUpdateAttached = false;
+        _worldUpdateCounter = 0;
+    }
+
+    private void OnEntityIdentityAcceptInputHook(ref AcceptInputEntityPreContext ctx)
+    {
+        try
         {
-            if (!_enabled || _trackedGameUis.Count == 0)
-            {
+            var inputName = ctx.Params.InputName;
+            bool isActivate = string.Equals(inputName, "Activate", StringComparison.OrdinalIgnoreCase);
+            bool isDeactivate = !isActivate && string.Equals(inputName, "Deactivate", StringComparison.OrdinalIgnoreCase);
+            if (!isActivate && !isDeactivate)
                 return;
-            }
 
-            _worldUpdateCounter++;
-            if ((_worldUpdateCounter & 0b11) != 0)
-            {
+            var entityInstance = ctx.Params.EntityInstance;
+            if (!IsGameUiEntity(entityInstance))
                 return;
+
+            if (isActivate)
+            {
+                if (TryHandleActivate(entityInstance, ctx.Params.Activator))
+                    ctx.SetHookResult(HookResult.Stop);
             }
-
-            ProcessTrackedGameUis();
-        }
-
-        private void OnMapUnload(IOnMapUnloadEvent @event)
-        {
-            ClearAllTrackedStates();
-        }
-
-        private void OnClientDisconnected(IOnClientDisconnectedEvent @event)
-        {
-            ClearTrackedStatesByPlayerId(@event.PlayerId);
-        }
-
-        private bool TryHandleActivate(CEntityInstance entityInstance, CEntityInstance? activator)
-        {
-            if (!TryResolveActivatorPawn(activator, out var pawn))
+            else if (TryHandleDeactivate(entityInstance))
             {
-                return false;
-            }
-
-            if (!pawn.IsPlayerAlive())
-            {
-                return false;
-            }
-
-            var controller = pawn.Controller.Value;
-            if (controller is null || !controller.IsValid)
-            {
-                return false;
-            }
-
-            int playerId = (int)(controller.Index - 1);
-            if (!TryReadButtonSnapshot(pawn, out var buttons, out _))
-            {
-                return false;
-            }
-
-            var baseEntity = entityInstance.As<CBaseEntity>();
-            if (baseEntity is null || !baseEntity.IsValid)
-            {
-                return false;
-            }
-
-            var entityHandle = core.EntitySystem.GetRefEHandle(baseEntity);
-            if (!entityHandle.IsValid)
-            {
-                return false;
-            }
-
-            var entityKey = entityHandle.Raw;
-
-            ReleaseTrackedState(entityKey, sendPlayerOff: true, entityOverride: baseEntity);
-            ReleaseTrackedStatesForPlayer(playerId, exceptEntityKey: entityKey);
-
-            uint spawnFlags = baseEntity.Spawnflags;
-            bool shouldFreeze = (spawnFlags & SpawnFlagFreezePlayer) != 0;
-            if (shouldFreeze)
-            {
-                pawn.Flags |= EntityFlagAtControls;
-                pawn.FlagsUpdated();
-            }
-
-            QueueEntityInput(baseEntity, "InValue", pawn, "PlayerOn");
-
-            _trackedGameUis[entityKey] = new GameUIRuntimeState
-            {
-                EntityHandle = entityHandle,
-                PlayerId = playerId,
-                ButtonSnapshot = buttons & ~ButtonUse,
-                FreezeApplied = shouldFreeze,
-                PendingDeactivate = false
-            };
-
-            return true;
-        }
-
-        private bool TryHandleDeactivate(CEntityInstance entityInstance)
-        {
-            var baseEntity = entityInstance.As<CBaseEntity>();
-            if (baseEntity is null || !baseEntity.IsValid)
-            {
-                return false;
-            }
-
-            var entityHandle = core.EntitySystem.GetRefEHandle(baseEntity);
-            var entityKey = entityHandle.Raw;
-            if (!_trackedGameUis.TryGetValue(entityKey, out _))
-            {
-                return false;
-            }
-
-            ReleaseTrackedState(entityKey, sendPlayerOff: true, entityOverride: baseEntity);
-            return true;
-        }
-
-        private void ProcessTrackedGameUis()
-        {
-            if (_trackedGameUis.Count == 0)
-            {
-                return;
-            }
-
-            var pendingRelease = new List<uint>();
-
-            foreach (var pair in _trackedGameUis)
-            {
-                var entityKey = pair.Key;
-                var state = pair.Value;
-                var entity = state.EntityHandle.Value;
-                if (entity is null || !IsGameUiEntity(entity))
-                {
-                    pendingRelease.Add(entityKey);
-                    continue;
-                }
-
-                if (state.PendingDeactivate)
-                {
-                    continue;
-                }
-
-                if (!TryResolveTrackedPlayer(state.PlayerId, out _, out var pawn))
-                {
-                    QueueDeactivate(state, entity, null);
-                    continue;
-                }
-
-                if (!pawn.IsPlayerAlive())
-                {
-                    QueueDeactivate(state, entity, pawn);
-                    continue;
-                }
-
-                if (!TryReadButtonSnapshot(pawn, out var buttons0, out var buttons2))
-                {
-                    QueueDeactivate(state, entity, pawn);
-                    continue;
-                }
-
-                uint spawnFlags = entity.Spawnflags;
-                if ((spawnFlags & SpawnFlagJumpDeactivate) != 0 && ((buttons0 & ButtonJump) != 0 || (buttons2 & ButtonJump) != 0))
-                {
-                    QueueDeactivate(state, entity, pawn);
-                    continue;
-                }
-
-                DispatchButtonTransitions(entity, pawn, state.ButtonSnapshot, buttons0);
-                state.ButtonSnapshot = buttons0;
-            }
-
-            for (int i = 0; i < pendingRelease.Count; i++)
-            {
-                ReleaseTrackedState(pendingRelease[i], sendPlayerOff: false);
+                ctx.SetHookResult(HookResult.Stop);
             }
         }
-
-        private void QueueDeactivate(GameUIRuntimeState state, CBaseEntity entity, CCSPlayerPawn? activator)
+        catch (Exception ex)
         {
-            if (state.PendingDeactivate)
-            {
-                return;
-            }
+            Logger.LogError(ex, "{ServiceName} 处理 AcceptInput Hook 时发生异常。", ServiceName);
+        }
+    }
 
-            state.PendingDeactivate = true;
-            QueueEntityInput(entity, "Deactivate", activator);
+    private void OnWorldUpdate()
+    {
+        if (_trackedGameUis.Count == 0)
+        {
+            DetachWorldUpdate();
+            return;
         }
 
-        private void DispatchButtonTransitions(CBaseEntity entity, CCSPlayerPawn pawn, ulong previousButtons, ulong currentButtons)
+        if ((++_worldUpdateCounter & 0b11) != 0)
+            return;
+
+        ProcessTrackedGameUis();
+    }
+
+    private void OnMapUnload(IOnMapUnloadEvent @event) => ClearAllTrackedStates();
+
+    private HookResult OnRoundPrestartPost(EventRoundPrestart @event)
+    {
+        ClearAllTrackedStates();
+        return HookResult.Continue;
+    }
+
+    private void OnClientDisconnected(IOnClientDisconnectedEvent @event) =>
+        ClearTrackedStatesByPlayerId(@event.PlayerId);
+
+    private bool TryHandleActivate(CEntityInstance entityInstance, CEntityInstance? activator)
+    {
+        if (!TryResolveActivatorPawn(activator, out var pawn) || !pawn.IsPlayerAlive())
+            return false;
+
+        var controller = pawn.Controller.Value;
+        if (controller is null || !controller.IsValid)
+            return false;
+
+        int playerId = (int)(controller.Index - 1);
+        if (!TryReadButtonSnapshot(pawn, out var buttons, out _))
+            return false;
+
+        var baseEntity = entityInstance.As<CBaseEntity>();
+        if (baseEntity is null || !baseEntity.IsValid)
+            return false;
+
+        var entityHandle = Core.EntitySystem.GetRefEHandle(baseEntity);
+        var pawnHandle = Core.EntitySystem.GetRefEHandle(pawn);
+        if (!entityHandle.IsValid || !pawnHandle.IsValid)
+            return false;
+
+        var entityKey = entityHandle.Raw;
+        ReleaseTrackedState(entityKey, sendPlayerOff: true, entityOverride: baseEntity);
+        ReleaseTrackedStatesForPlayer(playerId, exceptEntityKey: entityKey);
+
+        bool shouldFreeze = (baseEntity.Spawnflags & SpawnFlagFreezePlayer) != 0;
+        if (shouldFreeze)
         {
-            var changedButtons = previousButtons ^ currentButtons;
-            if (changedButtons == 0)
-            {
-                return;
-            }
-
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonForward, "PressedForward", "UnpressedForward");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonMoveLeft, "PressedMoveLeft", "UnpressedMoveLeft");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonBack, "PressedBack", "UnpressedBack");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonMoveRight, "PressedMoveRight", "UnpressedMoveRight");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonAttack, "PressedAttack", "UnpressedAttack");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonAttack2, "PressedAttack2", "UnpressedAttack2");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonSpeed, "PressedSpeed", "UnpressedSpeed");
-            DispatchButtonTransition(entity, pawn, changedButtons, previousButtons, ButtonDuck, "PressedDuck", "UnpressedDuck");
-        }
-
-        private static void DispatchButtonTransition(
-            CBaseEntity entity,
-            CCSPlayerPawn pawn,
-            ulong changedButtons,
-            ulong previousButtons,
-            ulong targetButton,
-            string pressedValue,
-            string unpressedValue)
-        {
-            if ((changedButtons & targetButton) == 0)
-            {
-                return;
-            }
-
-            var value = (previousButtons & targetButton) != 0 ? unpressedValue : pressedValue;
-            entity.AcceptInput("InValue", value, pawn, entity, 0);
-        }
-
-        private static bool TryResolveActivatorPawn(CEntityInstance? activator, out CCSPlayerPawn pawn)
-        {
-            pawn = null!;
-
-            if (activator is null || !activator.IsValid || activator.DesignerName != "player")
-            {
-                return false;
-            }
-
-            var resolvedPawn = activator.As<CCSPlayerPawn>();
-            if (resolvedPawn is null || !resolvedPawn.IsValid)
-            {
-                return false;
-            }
-
-            pawn = resolvedPawn;
-            return true;
-        }
-
-        private static bool IsGameUiEntity(CEntityInstance? entityInstance)
-        {
-            if (entityInstance is null || !entityInstance.IsValid)
-            {
-                return false;
-            }
-
-            var designerName = entityInstance.DesignerName;
-            if (string.Equals(designerName, "game_ui", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (!string.Equals(designerName, "logic_case", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var privateVScripts = entityInstance.PrivateVScripts;
-            return !string.IsNullOrWhiteSpace(privateVScripts)
-                && privateVScripts.Contains("game_ui", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private bool TryResolveTrackedPlayer(int playerId, out IPlayer player, out CCSPlayerPawn pawn)
-        {
-            player = null!;
-            pawn = null!;
-
-            var resolvedPlayer = core.PlayerManager.GetPlayer(playerId);
-            if (resolvedPlayer is null || !resolvedPlayer.IsValid)
-            {
-                return false;
-            }
-
-            var resolvedPawn = resolvedPlayer.PlayerPawn;
-            if (resolvedPawn is null || !resolvedPawn.Valid())
-            {
-                return false;
-            }
-
-            player = resolvedPlayer;
-            pawn = resolvedPawn;
-
-            return true;
-        }
-
-        private static bool TryReadButtonSnapshot(CCSPlayerPawn pawn, out ulong buttons0, out ulong buttons2)
-        {
-            buttons0 = 0;
-            buttons2 = 0;
-
-            var buttonStates = pawn.MovementServices?.Buttons?.ButtonStates;
-            if (buttonStates is null)
-            {
-                return false;
-            }
-
-            buttons0 = buttonStates[0];
-            buttons2 = buttonStates[2];
-            return true;
-        }
-
-        private static void TryRestorePlayerFlags(CCSPlayerPawn pawn, bool clearAtControls)
-        {
-            if (pawn is null || !pawn.IsValid || !clearAtControls)
-            {
-                return;
-            }
-
-            pawn.Flags &= ~EntityFlagAtControls;
+            pawn.Flags |= EntityFlagAtControls;
             pawn.FlagsUpdated();
         }
 
-        private void ClearTrackedStatesByPlayerId(int playerId)
+        QueueEntityInput(entityHandle, "InValue", Core.EntitySystem.GetRefEHandle((CBaseEntity)pawn), "PlayerOn");
+
+        _trackedGameUis[entityKey] = new GameUIRuntimeState
         {
-            if (_trackedGameUis.Count == 0)
+            EntityHandle = entityHandle,
+            PawnHandle = pawnHandle,
+            PlayerId = playerId,
+            ButtonSnapshot = buttons & ~ButtonUse,
+            FreezeApplied = shouldFreeze
+        };
+
+        SyncWorldUpdateHook();
+        return true;
+    }
+
+    private bool TryHandleDeactivate(CEntityInstance entityInstance)
+    {
+        var baseEntity = entityInstance.As<CBaseEntity>();
+        if (baseEntity is null || !baseEntity.IsValid)
+            return false;
+
+        var entityKey = Core.EntitySystem.GetRefEHandle(baseEntity).Raw;
+        if (!_trackedGameUis.ContainsKey(entityKey))
+            return false;
+
+        ReleaseTrackedState(entityKey, sendPlayerOff: true, entityOverride: baseEntity);
+        return true;
+    }
+
+    private void ProcessTrackedGameUis()
+    {
+        _scratchKeys.Clear();
+
+        foreach (var (entityKey, state) in _trackedGameUis)
+        {
+            var entity = state.EntityHandle.Value;
+            if (entity is null || !IsGameUiEntity(entity))
             {
+                _scratchKeys.Add(entityKey);
+                continue;
+            }
+
+            if (state.DeactivatePendingPolls > 0)
+            {
+                // 若延迟 Deactivate 未被消费，超过 2 次轮询后兜底释放，避免永久卡死
+                if (++state.DeactivatePendingPolls > 2)
+                    _scratchKeys.Add(entityKey);
+                continue;
+            }
+
+            var pawn = state.PawnHandle.Value;
+            if (!pawn.Valid())
+            {
+                QueueDeactivate(state, CHandle<CBaseEntity>.Invalid);
+                continue;
+            }
+
+            if (!pawn.IsPlayerAlive() || !TryReadButtonSnapshot(pawn, out var buttons0, out var buttons2))
+            {
+                QueueDeactivate(state, Core.EntitySystem.GetRefEHandle((CBaseEntity)pawn));
+                continue;
+            }
+
+            if ((entity.Spawnflags & SpawnFlagJumpDeactivate) != 0 &&
+                ((buttons0 & ButtonJump) != 0 || (buttons2 & ButtonJump) != 0))
+            {
+                QueueDeactivate(state, Core.EntitySystem.GetRefEHandle((CBaseEntity)pawn));
+                continue;
+            }
+
+            DispatchButtonTransitions(entity, pawn, state.ButtonSnapshot, buttons0);
+            state.ButtonSnapshot = buttons0;
+        }
+
+        for (int i = 0; i < _scratchKeys.Count; i++)
+            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff: false);
+
+        _scratchKeys.Clear();
+    }
+
+    private void QueueDeactivate(GameUIRuntimeState state, CHandle<CBaseEntity> activatorHandle)
+    {
+        if (state.DeactivatePendingPolls > 0)
+            return;
+
+        state.DeactivatePendingPolls = 1;
+        QueueEntityInput(state.EntityHandle, "Deactivate", activatorHandle);
+    }
+
+    private static void DispatchButtonTransitions(CBaseEntity entity, CCSPlayerPawn pawn, ulong previous, ulong current)
+    {
+        ulong changed = previous ^ current;
+        if (changed == 0)
+            return;
+
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonForward, "PressedForward", "UnpressedForward");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonMoveLeft, "PressedMoveLeft", "UnpressedMoveLeft");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonBack, "PressedBack", "UnpressedBack");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonMoveRight, "PressedMoveRight", "UnpressedMoveRight");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonAttack, "PressedAttack", "UnpressedAttack");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonAttack2, "PressedAttack2", "UnpressedAttack2");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonSpeed, "PressedSpeed", "UnpressedSpeed");
+        DispatchButtonTransition(entity, pawn, changed, previous, ButtonDuck, "PressedDuck", "UnpressedDuck");
+    }
+
+    private static void DispatchButtonTransition(
+        CBaseEntity entity,
+        CCSPlayerPawn pawn,
+        ulong changed,
+        ulong previous,
+        ulong button,
+        string pressedValue,
+        string unpressedValue)
+    {
+        if ((changed & button) == 0)
+            return;
+
+        entity.AcceptInput("InValue", (previous & button) != 0 ? unpressedValue : pressedValue, pawn, entity, 0);
+    }
+
+    private static bool TryResolveActivatorPawn(CEntityInstance? activator, out CCSPlayerPawn pawn)
+    {
+        pawn = null!;
+        if (activator is null || !activator.IsValid || !string.Equals(activator.DesignerName, "player", StringComparison.Ordinal))
+            return false;
+
+        var resolved = activator.As<CCSPlayerPawn>();
+        if (!resolved.Valid())
+            return false;
+
+        pawn = resolved;
+        return true;
+    }
+
+    private static bool IsGameUiEntity(CEntityInstance? entityInstance)
+    {
+        if (entityInstance is null || !entityInstance.IsValid)
+            return false;
+
+        var designerName = entityInstance.DesignerName;
+        if (string.Equals(designerName, "game_ui", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.Equals(designerName, "logic_case", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var privateVScripts = entityInstance.PrivateVScripts;
+        return !string.IsNullOrWhiteSpace(privateVScripts)
+            && privateVScripts.Contains("game_ui", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryReadButtonSnapshot(CCSPlayerPawn pawn, out ulong buttons0, out ulong buttons2)
+    {
+        var buttonStates = pawn.MovementServices?.Buttons?.ButtonStates;
+        if (buttonStates is null)
+        {
+            buttons0 = 0;
+            buttons2 = 0;
+            return false;
+        }
+
+        buttons0 = buttonStates[0];
+        buttons2 = buttonStates[2];
+        return true;
+    }
+
+    private static void TryRestorePlayerFlags(CCSPlayerPawn? pawn, bool clearAtControls)
+    {
+        if (!clearAtControls || !pawn.Valid())
+            return;
+
+        if ((pawn.Flags & EntityFlagAtControls) == 0)
+            return;
+
+        pawn.Flags &= ~EntityFlagAtControls;
+        pawn.FlagsUpdated();
+    }
+
+    private void ClearTrackedStatesByPlayerId(int playerId)
+    {
+        if (_trackedGameUis.Count == 0)
+            return;
+
+        _scratchKeys.Clear();
+        foreach (var (key, state) in _trackedGameUis)
+        {
+            if (state.PlayerId == playerId)
+                _scratchKeys.Add(key);
+        }
+
+        for (int i = 0; i < _scratchKeys.Count; i++)
+            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff: false);
+
+        _scratchKeys.Clear();
+    }
+
+    private void ReleaseTrackedStatesForPlayer(int playerId, uint exceptEntityKey)
+    {
+        if (_trackedGameUis.Count == 0)
+            return;
+
+        _scratchKeys.Clear();
+        foreach (var (key, state) in _trackedGameUis)
+        {
+            if (state.PlayerId == playerId && key != exceptEntityKey)
+                _scratchKeys.Add(key);
+        }
+
+        for (int i = 0; i < _scratchKeys.Count; i++)
+            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff: true);
+
+        _scratchKeys.Clear();
+    }
+
+    private void ClearAllTrackedStates()
+    {
+        if (_trackedGameUis.Count == 0)
+        {
+            DetachWorldUpdate();
+            return;
+        }
+
+        foreach (var state in _trackedGameUis.Values)
+            TryRestorePlayerFlags(state.PawnHandle.Value, state.FreezeApplied);
+
+        _trackedGameUis.Clear();
+        _scratchKeys.Clear();
+        DetachWorldUpdate();
+    }
+
+    private void ReleaseTrackedState(uint entityKey, bool sendPlayerOff, CBaseEntity? entityOverride = null)
+    {
+        if (!_trackedGameUis.Remove(entityKey, out var state))
+            return;
+
+        var entity = entityOverride ?? state.EntityHandle.Value;
+        var pawn = state.PawnHandle.Value;
+        if (pawn.Valid())
+        {
+            TryRestorePlayerFlags(pawn, state.FreezeApplied);
+
+            if (sendPlayerOff && entity is not null && entity.IsValid)
+            {
+                QueueEntityInput(
+                    state.EntityHandle,
+                    "InValue",
+                    Core.EntitySystem.GetRefEHandle((CBaseEntity)pawn),
+                    "PlayerOff");
+            }
+        }
+
+        SyncWorldUpdateHook();
+    }
+
+    private void QueueEntityInput(
+        CHandle<CBaseEntity> entityHandle,
+        string inputName,
+        CHandle<CBaseEntity> activatorHandle = default,
+        string value = "")
+    {
+        if (!entityHandle.IsValid)
+            return;
+
+        Core.Scheduler.NextTick(() =>
+        {
+            if (!Installed || !Enabled)
                 return;
-            }
 
-            var entityKeys = _trackedGameUis
-                .Where(pair => pair.Value.PlayerId == playerId)
-                .Select(pair => pair.Key)
-                .ToArray();
-
-            for (int i = 0; i < entityKeys.Length; i++)
+            try
             {
-                ReleaseTrackedState(entityKeys[i], sendPlayerOff: false);
+                var entity = entityHandle.Value;
+                if (entity is null || !entity.IsValid)
+                    return;
+
+                var activator = activatorHandle.IsValid ? activatorHandle.Value : null;
+                if (activator is not null && !activator.IsValid)
+                    activator = null;
+
+                entity.AcceptInput(inputName, value, activator, entity, 0);
             }
-        }
-
-        private void ClearAllTrackedStates()
-        {
-            if (_trackedGameUis.Count == 0)
+            catch (Exception ex)
             {
-                return;
+                Logger.LogDebug(ex, "{ServiceName} 延迟执行实体输入 {InputName} 失败。", ServiceName, inputName);
             }
-
-            foreach (var state in _trackedGameUis.Values)
-            {
-                if (state.FreezeApplied && TryResolveTrackedPlayer(state.PlayerId, out _, out var pawn))
-                {
-                    TryRestorePlayerFlags(pawn, clearAtControls: true);
-                }
-            }
-
-            _trackedGameUis.Clear();
-            _worldUpdateCounter = 0;
-        }
-
-        private void ReleaseTrackedStatesForPlayer(int playerId, uint exceptEntityKey)
-        {
-            if (_trackedGameUis.Count == 0)
-            {
-                return;
-            }
-
-            var entityKeys = _trackedGameUis
-                .Where(pair => pair.Value.PlayerId == playerId && pair.Key != exceptEntityKey)
-                .Select(pair => pair.Key)
-                .ToArray();
-
-            for (int i = 0; i < entityKeys.Length; i++)
-            {
-                ReleaseTrackedState(entityKeys[i], sendPlayerOff: true);
-            }
-        }
-
-        private void ReleaseTrackedState(uint entityKey, bool sendPlayerOff, CBaseEntity? entityOverride = null)
-        {
-            if (!_trackedGameUis.TryGetValue(entityKey, out var state))
-            {
-                return;
-            }
-
-            var entity = entityOverride;
-            if (entity is null)
-            {
-                entity = state.EntityHandle.Value;
-            }
-
-            if (TryResolveTrackedPlayer(state.PlayerId, out _, out var pawn))
-            {
-                if (state.FreezeApplied)
-                {
-                    TryRestorePlayerFlags(pawn, clearAtControls: true);
-                }
-
-                if (sendPlayerOff && entity is not null && entity.IsValid)
-                {
-                    QueueEntityInput(entity, "InValue", pawn, "PlayerOff");
-                }
-            }
-
-            _trackedGameUis.Remove(entityKey);
-        }
-
-        private void QueueEntityInput(CBaseEntity entity, string inputName, CBaseEntity? activator = null, string value = "")
-        {
-            core.Scheduler.NextTick(() =>
-            {
-                try
-                {
-                    if (entity is null || !entity.IsValid)
-                    {
-                        return;
-                    }
-
-                    if (activator is not null && activator.IsValid)
-                    {
-                        entity.AcceptInput(inputName, value, activator, entity, 0);
-                    }
-                    else
-                    {
-                        entity.AcceptInput(inputName, value, null, entity, 0);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.LogDebug(ex, "{ServiceName} 延迟执行实体输入 {InputName} 失败。", ServiceName, inputName);
-                }
-            });
-        }
-
-        private const uint EntityFlagAtControls = 1 << 6;
+        });
     }
 }
