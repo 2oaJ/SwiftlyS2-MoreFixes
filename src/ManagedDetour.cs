@@ -25,8 +25,12 @@ internal sealed class ManagedDetour<TDelegate> where TDelegate : Delegate
         var function = core.Memory.GetUnmanagedFunctionByAddress<TDelegate>(signature)
             ?? throw new InvalidOperationException($"无法为签名 {signatureName} 创建 unmanaged function。");
 
+        var hookId = function.AddHook(hookFactory);
+        if (hookId == Guid.Empty)
+            throw new InvalidOperationException($"安装签名 {signatureName} hook 失败（返回空 HookId）。");
+
         _function = function;
-        _hookId = function.AddHook(hookFactory);
+        _hookId = hookId;
     }
 
     public void AttachByVTable(
@@ -50,8 +54,12 @@ internal sealed class ManagedDetour<TDelegate> where TDelegate : Delegate
         var function = core.Memory.GetUnmanagedFunctionByVTable<TDelegate>(vtable.Value, offset)
             ?? throw new InvalidOperationException($"无法为 {className}::{offsetName} 创建 vtable hook。");
 
+        var hookId = function.AddHook(hookFactory);
+        if (hookId == Guid.Empty)
+            throw new InvalidOperationException($"安装 {className}::{offsetName} vtable hook 失败（返回空 HookId）。");
+
         _function = function;
-        _hookId = function.AddHook(hookFactory);
+        _hookId = hookId;
     }
 
     public void Detach()

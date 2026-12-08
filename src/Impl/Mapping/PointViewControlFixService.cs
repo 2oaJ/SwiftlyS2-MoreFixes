@@ -25,6 +25,7 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
     {
         public string Name { get; } = name;
         public List<CHandle<CCSPlayerPawn>> Players { get; } = [];
+        public string? TargetCameraName { get; set; }
         public CHandle<CBaseEntity> TargetCameraHandle { get; set; } = CHandle<CBaseEntity>.Invalid;
     }
 
@@ -33,7 +34,9 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
     private readonly List<CHandle<CCSPlayerPawn>> _scratchRemovePawns = [];
 
     private Guid? _roundPrestartId;
-    private bool _hooksAttached;
+    private bool _entitySpawnedAttached;
+    private bool _mapUnloadAttached;
+    private bool _acceptInputAttached;
     private bool _worldUpdateAttached;
     private int _activePlayerCount;
 
@@ -44,16 +47,28 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
 
     protected override void OnEnable()
     {
-        if (_hooksAttached)
-            return;
-
         try
         {
-            Core.Event.OnEntitySpawned += OnEntitySpawned;
-            Core.Event.OnMapUnload += OnMapUnload;
-            Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
-            _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
-            _hooksAttached = true;
+            if (!_entitySpawnedAttached)
+            {
+                Core.Event.OnEntitySpawned += OnEntitySpawned;
+                _entitySpawnedAttached = true;
+            }
+
+            if (!_mapUnloadAttached)
+            {
+                Core.Event.OnMapUnload += OnMapUnload;
+                _mapUnloadAttached = true;
+            }
+
+            if (!_acceptInputAttached)
+            {
+                Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
+                _acceptInputAttached = true;
+            }
+
+            if (!_roundPrestartId.HasValue)
+                _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
         }
         catch
         {
@@ -66,12 +81,22 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
     {
         Shutdown();
 
-        if (_hooksAttached)
+        if (_entitySpawnedAttached)
         {
             Core.Event.OnEntitySpawned -= OnEntitySpawned;
+            _entitySpawnedAttached = false;
+        }
+
+        if (_mapUnloadAttached)
+        {
             Core.Event.OnMapUnload -= OnMapUnload;
+            _mapUnloadAttached = false;
+        }
+
+        if (_acceptInputAttached)
+        {
             Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
-            _hooksAttached = false;
+            _acceptInputAttached = false;
         }
 
         if (_roundPrestartId.HasValue)
@@ -366,21 +391,31 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
 
     private CHandle<CBaseEntity> ResolveTargetCameraHandle(CLogicRelay relay, ViewControlState vc)
     {
-        if (vc.TargetCameraHandle.IsValid)
+        var targetName = relay.Target;
+        if (string.IsNullOrEmpty(targetName))
+        {
+            vc.TargetCameraName = null;
+            vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
+            return CHandle<CBaseEntity>.Invalid;
+        }
+
+        if (vc.TargetCameraHandle.IsValid && string.Equals(vc.TargetCameraName, targetName, StringComparison.Ordinal))
         {
             var cached = vc.TargetCameraHandle.Value;
             if (cached is not null && cached.IsValid && cached.Collision is not null)
                 return vc.TargetCameraHandle;
         }
 
-        var target = GameFunctions.UTIL_FindEntityByName(null, relay.Target);
+        var target = GameFunctions.UTIL_FindEntityByName(null, targetName);
         if (target is null || !target.IsValid || target.Collision is null || target.Entity is null)
         {
+            vc.TargetCameraName = targetName;
             vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
             return CHandle<CBaseEntity>.Invalid;
         }
 
         var handle = new CHandle<CBaseEntity>(target.Entity.EntityHandle.Raw);
+        vc.TargetCameraName = targetName;
         vc.TargetCameraHandle = handle;
         return handle;
     }

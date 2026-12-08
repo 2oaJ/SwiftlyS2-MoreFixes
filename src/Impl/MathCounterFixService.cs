@@ -14,7 +14,6 @@ public sealed class MathCounterFixService(ISwiftlyCore core, ILogger<MathCounter
     : ToggleableGameFixServiceBase(core, logger)
 {
     private const int MaxLogicCaseCount = 16;
-    private const float IntegerEpsilon = 1e-4f;
 
     private bool _hookAttached;
 
@@ -49,14 +48,14 @@ public sealed class MathCounterFixService(ISwiftlyCore core, ILogger<MathCounter
         if (!string.Equals(ctx.Params.InputName, "InValue", StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (!ctx.Params.VariantValue.TryGetFloat(out var fVal) || !float.IsFinite(fVal))
+        if (!ctx.Params.VariantValue.TryGetFloat(out var fVal) ||
+            !float.IsFinite(fVal) ||
+            fVal < int.MinValue ||
+            fVal >= 2147483648f)
             return;
 
-        float rounded = MathF.Round(fVal);
-        if (MathF.Abs(fVal - rounded) >= IntegerEpsilon || rounded < int.MinValue || rounded > int.MaxValue)
-            return;
-
-        int targetValue = (int)rounded;
+        // 保留旧版向零截断语义（例如 InValue(1.5) 匹配整数 Case "1"），避免改变既有地图分支
+        int targetValue = (int)fVal;
         var cases = logicCase.Case;
         if (cases is null || cases.Address == 0)
             return;
