@@ -29,35 +29,23 @@ public sealed class SubtickDisableService(ISwiftlyCore core, ILogger<SubtickDisa
     public void Install()
     {
         if (_installed)
-        {
-            logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
             return;
-        }
 
-        try
-        {
-            _disableMovementConVar = core.ConVar.CreateOrFind(
-                MovementConVarName, "禁用Subtick移动", false, ConvarFlags.SERVER_CAN_EXECUTE);
-            _disableShootingConVar = core.ConVar.CreateOrFind(
-                ShootingConVarName, "禁用Subtick射击", false, ConvarFlags.SERVER_CAN_EXECUTE);
+        _disableMovementConVar = core.ConVar.CreateOrFind(
+            MovementConVarName, "禁用Subtick移动", false, ConvarFlags.SERVER_CAN_EXECUTE);
+        _disableShootingConVar = core.ConVar.CreateOrFind(
+            ShootingConVarName, "禁用Subtick射击", false, ConvarFlags.SERVER_CAN_EXECUTE);
 
-            _disableMovement = _disableMovementConVar.Value;
-            _disableShooting = _disableShootingConVar.Value;
+        _disableMovement = _disableMovementConVar.Value;
+        _disableShooting = _disableShootingConVar.Value;
 
-            core.Event.OnConVarValueChanged += OnConVarValueChanged;
-            SyncHook();
+        core.Event.OnConVarValueChanged += OnConVarValueChanged;
+        SyncHook();
 
-            _installed = true;
-            logger.LogInformation(
-                "{ServiceName} 安装完成 (Movement: {Movement}, Shooting: {Shooting}, Hook: {Hook})",
-                ServiceName, _disableMovement, _disableShooting, _hookAttached);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-            Uninstall();
-            throw;
-        }
+        _installed = true;
+        logger.LogInformation(
+            "{ServiceName} 安装完成 (Movement: {Movement}, Shooting: {Shooting}, Hook: {Hook})",
+            ServiceName, _disableMovement, _disableShooting, _hookAttached);
     }
 
     public void Uninstall()
@@ -67,11 +55,8 @@ public sealed class SubtickDisableService(ISwiftlyCore core, ILogger<SubtickDisa
         _disableMovement = false;
         _disableShooting = false;
 
-        try { core.Event.OnConVarValueChanged -= OnConVarValueChanged; }
-        catch (Exception ex) { logger.LogWarning(ex, "卸载 {ServiceName} 时取消 ConVar 监听失败。", ServiceName); }
-
-        try { DetachHook(); }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} Hook 失败。", ServiceName); }
+        core.Event.OnConVarValueChanged -= OnConVarValueChanged;
+        SyncHook();
 
         _disableMovementConVar = null;
         _disableShootingConVar = null;
@@ -82,30 +67,17 @@ public sealed class SubtickDisableService(ISwiftlyCore core, ILogger<SubtickDisa
 
     private void SyncHook()
     {
-        if (_disableMovement || _disableShooting)
-            AttachHook();
+        bool shouldAttach = _disableMovement || _disableShooting;
+        if (shouldAttach == _hookAttached)
+            return;
+
+        if (shouldAttach)
+            core.GameHooks.Controller.ProcessUsercmds.Pre += OnClientProcessUsercmds;
         else
-            DetachHook();
-    }
+            core.GameHooks.Controller.ProcessUsercmds.Pre -= OnClientProcessUsercmds;
 
-    private void AttachHook()
-    {
-        if (_hookAttached)
-            return;
-
-        core.GameHooks.Controller.ProcessUsercmds.Pre += OnClientProcessUsercmds;
-        _hookAttached = true;
-        logger.LogInformation("{ServiceName}: ProcessUsercmds hook 已挂载。", ServiceName);
-    }
-
-    private void DetachHook()
-    {
-        if (!_hookAttached)
-            return;
-
-        core.GameHooks.Controller.ProcessUsercmds.Pre -= OnClientProcessUsercmds;
-        _hookAttached = false;
-        logger.LogInformation("{ServiceName}: ProcessUsercmds hook 已摘除。", ServiceName);
+        _hookAttached = shouldAttach;
+        logger.LogInformation("{ServiceName}: ProcessUsercmds hook 已{State}。", ServiceName, shouldAttach ? "挂载" : "摘除");
     }
 
     private void OnConVarValueChanged(IOnConVarValueChanged @event)

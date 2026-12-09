@@ -95,9 +95,6 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
             _fixServices.Clear();
             _serviceProvider?.Dispose();
             _serviceProvider = null;
-
-            GameFunctions.Reset();
-            Extensions.Reset();
         }
 
         private static void AddFixService<TImplementation>(

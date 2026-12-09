@@ -7,7 +7,7 @@ using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
 
 /// <summary>
-/// 单布尔 ConVar 开关控制的游戏修复服务基类：统一幂等安装/卸载、失败回滚与按开关动态挂卸 Hook。
+/// 单布尔 ConVar 开关控制的游戏修复服务基类：统一安装/卸载与按开关动态挂卸 Hook。
 /// </summary>
 public abstract class ToggleableGameFixServiceBase(ISwiftlyCore core, ILogger logger) : IGameFixService
 {
@@ -25,41 +25,42 @@ public abstract class ToggleableGameFixServiceBase(ISwiftlyCore core, ILogger lo
     public void Install()
     {
         if (Installed)
-        {
-            Logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
             return;
-        }
 
-        try
+        OnInstall();
+
+        EnableConVar = Core.ConVar.CreateOrFind(
+            ConVarName,
+            ConVarDescription,
+            DefaultEnabled,
+            ConvarFlags.SERVER_CAN_EXECUTE);
+
+        Core.Event.OnConVarValueChanged += OnConVarValueChanged;
+        Installed = true;
+
+        if (EnableConVar.Value)
         {
-            OnInstall();
-
-            EnableConVar = Core.ConVar.CreateOrFind(
-                ConVarName,
-                ConVarDescription,
-                DefaultEnabled,
-                ConvarFlags.SERVER_CAN_EXECUTE);
-
-            Core.Event.OnConVarValueChanged += OnConVarValueChanged;
-            Installed = true;
-
-            if (EnableConVar.Value)
-            {
-                OnEnable();
-                Enabled = true;
-            }
-
-            Logger.LogInformation("{ServiceName} 安装完成，当前启用状态: {Enabled}", ServiceName, Enabled);
+            OnEnable();
+            Enabled = true;
         }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-            UninstallCore(logUninstalled: false);
-            throw;
-        }
+
+        Logger.LogInformation("{ServiceName} 安装完成，当前启用状态: {Enabled}", ServiceName, Enabled);
     }
 
-    public void Uninstall() => UninstallCore(logUninstalled: true);
+    public void Uninstall()
+    {
+        var wasInstalled = Installed;
+        Installed = false;
+
+        Core.Event.OnConVarValueChanged -= OnConVarValueChanged;
+        OnDisable();
+        Enabled = false;
+        OnUninstall();
+        EnableConVar = null;
+
+        if (wasInstalled)
+            Logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
+    }
 
     protected virtual void OnInstall() { }
     protected virtual void OnUninstall() { }
@@ -75,36 +76,11 @@ public abstract class ToggleableGameFixServiceBase(ISwiftlyCore core, ILogger lo
             return;
 
         if (targetEnabled)
-        {
             OnEnable();
-            Enabled = true;
-        }
         else
-        {
-            Enabled = false;
             OnDisable();
-        }
-    }
 
-    private void UninstallCore(bool logUninstalled)
-    {
-        var wasInstalled = Installed;
-        Installed = false;
-        Enabled = false;
-
-        try { Core.Event.OnConVarValueChanged -= OnConVarValueChanged; }
-        catch (Exception ex) { Logger.LogWarning(ex, "卸载 {ServiceName} 时取消 ConVar 监听失败。", ServiceName); }
-
-        try { OnDisable(); }
-        catch (Exception ex) { Logger.LogError(ex, "卸载 {ServiceName} 时停用修复失败。", ServiceName); }
-
-        try { OnUninstall(); }
-        catch (Exception ex) { Logger.LogError(ex, "卸载 {ServiceName} 时清理资源失败。", ServiceName); }
-
-        EnableConVar = null;
-
-        if (logUninstalled && wasInstalled)
-            Logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
+        Enabled = targetEnabled;
     }
 
     private void OnConVarValueChanged(IOnConVarValueChanged @event)
@@ -121,42 +97,19 @@ public abstract class ToggleableGameFixServiceBase(ISwiftlyCore core, ILogger lo
         if (Enabled == newValue)
             return;
 
-        var previous = Enabled;
         try
         {
             if (newValue)
-            {
                 OnEnable();
-                Enabled = true;
-            }
             else
-            {
-                Enabled = false;
                 OnDisable();
-            }
 
+            Enabled = newValue;
             Logger.LogInformation("{ServiceName} 开关切换为 {Enabled}", ServiceName, Enabled);
         }
         catch (Exception ex)
         {
-            Enabled = previous;
-            try
-            {
-                if (!previous)
-                    OnDisable();
-            }
-            catch { }
-
-            if (EnableConVar is not null && EnableConVar.Value != previous)
-            {
-                try { EnableConVar.Value = previous; }
-                catch (Exception rollbackEx)
-                {
-                    Logger.LogWarning(rollbackEx, "{ServiceName} 回滚 ConVar 失败。", ServiceName);
-                }
-            }
-
-            Logger.LogError(ex, "{ServiceName} 切换开关失败，已回滚为 {Enabled}。", ServiceName, previous);
+            Logger.LogError(ex, "{ServiceName} 切换开关为 {TargetEnabled} 失败。", ServiceName, newValue);
         }
     }
 }

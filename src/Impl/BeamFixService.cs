@@ -23,45 +23,34 @@ public unsafe sealed class BeamFixService(ISwiftlyCore core, ILogger<BeamFixServ
 
     protected override void OnEnable()
     {
-        try
+        _originDetour.AttachBySignature(Core, "SetBeamOrigin", next => (beam, position) =>
         {
-            _originDetour.AttachBySignature(Core, "SetBeamOrigin", next => (beam, position) =>
+            if (!TryGetUnparentedBeam(beam, position, out var cBeam))
             {
-                if (!TryGetUnparentedBeam(beam, position, out var cBeam))
-                {
-                    next()(beam, position);
-                    return;
-                }
+                next()(beam, position);
+                return;
+            }
 
-                cBeam.Teleport(*position, null, null);
-            });
+            cBeam.Teleport(*position, null, null);
+        });
 
-            _endPosDetour.AttachBySignature(Core, "SetBeamEndPos", next => (beam, position) =>
-            {
-                if (!TryGetUnparentedBeam(beam, position, out var cBeam))
-                {
-                    next()(beam, position);
-                    return;
-                }
-
-                cBeam.EndPos = *position;
-                cBeam.EndPosUpdated();
-            });
-        }
-        catch
+        _endPosDetour.AttachBySignature(Core, "SetBeamEndPos", next => (beam, position) =>
         {
-            OnDisable();
-            throw;
-        }
+            if (!TryGetUnparentedBeam(beam, position, out var cBeam))
+            {
+                next()(beam, position);
+                return;
+            }
+
+            cBeam.EndPos = *position;
+            cBeam.EndPosUpdated();
+        });
     }
 
     protected override void OnDisable()
     {
-        try { _originDetour.Detach(); }
-        catch (Exception ex) { Logger.LogError(ex, "卸载 {ServiceName} SetBeamOrigin hook 失败。", ServiceName); }
-
-        try { _endPosDetour.Detach(); }
-        catch (Exception ex) { Logger.LogError(ex, "卸载 {ServiceName} SetBeamEndPos hook 失败。", ServiceName); }
+        _originDetour.Detach();
+        _endPosDetour.Detach();
     }
 
     private bool TryGetUnparentedBeam(nint beam, Vector* position, out CBeam cBeam)

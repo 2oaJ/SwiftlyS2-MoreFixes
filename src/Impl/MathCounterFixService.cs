@@ -15,30 +15,16 @@ public sealed class MathCounterFixService(ISwiftlyCore core, ILogger<MathCounter
 {
     private const int MaxLogicCaseCount = 16;
 
-    private bool _hookAttached;
-
     public override string ServiceName => "MathCounterFix";
     protected override string ConVarName => "sw_mathcounterfix_enable";
     protected override string ConVarDescription => "启用 math_counter 浮点传值修复";
     protected override bool DefaultEnabled => true;
 
-    protected override void OnEnable()
-    {
-        if (_hookAttached)
-            return;
-
+    protected override void OnEnable() =>
         Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
-        _hookAttached = true;
-    }
 
-    protected override void OnDisable()
-    {
-        if (!_hookAttached)
-            return;
-
+    protected override void OnDisable() =>
         Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
-        _hookAttached = false;
-    }
 
     private void OnEntityIdentityAcceptInput(ref AcceptInputEntityPreContext ctx)
     {

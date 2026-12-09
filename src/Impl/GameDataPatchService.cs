@@ -9,35 +9,25 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
 public abstract class GameDataPatchService(ISwiftlyCore core, ILogger logger)
     : ToggleableGameFixServiceBase(core, logger)
 {
-    private bool _patchApplied;
-
     public abstract string PatchName { get; }
     public override string ServiceName => $"GameDataPatch:{PatchName}";
     protected override string ConVarDescription => $"启用 {PatchName} GameData 补丁。关闭会撤销已应用的补丁。";
 
     protected override void OnEnable()
     {
-        if (_patchApplied)
-            return;
-
         if (!Core.GameData.HasPatch(PatchName))
             throw new InvalidOperationException($"未找到 GameData 补丁 {PatchName}。");
 
         Core.GameData.ApplyPatch(PatchName);
-        _patchApplied = true;
         Logger.LogInformation("{ServiceName} 已应用补丁 {PatchName}。", ServiceName, PatchName);
     }
 
     protected override void OnDisable()
     {
-        if (!_patchApplied)
+        if (!Enabled || !Core.GameData.HasPatch(PatchName))
             return;
 
-        if (!Core.GameData.HasPatch(PatchName))
-            throw new InvalidOperationException($"未找到 GameData 补丁 {PatchName}。");
-
         Core.GameData.RevertPatch(PatchName);
-        _patchApplied = false;
         Logger.LogInformation("{ServiceName} 已撤销补丁 {PatchName}。", ServiceName, PatchName);
     }
 }

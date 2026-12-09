@@ -32,57 +32,48 @@ public unsafe sealed class GravityTouchFixService(
 
     private IUnmanagedFunction<CBaseEntity_SetGravityScaleDelegate>? _setGravityScaleFunc;
     private bool _installed;
-    private bool _endTouchAttached;
 
     public void Install()
     {
         if (_installed)
-        {
-            logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
             return;
-        }
+
+        var sig = core.GameData.GetSignature("CBaseEntity::SetGravityScale");
+        if (sig == 0)
+            throw new InvalidOperationException("未找到 CBaseEntity::SetGravityScale 签名。");
+
+        _setGravityScaleFunc = core.Memory.GetUnmanagedFunctionByAddress<CBaseEntity_SetGravityScaleDelegate>(sig)
+            ?? throw new InvalidOperationException("无法创建 CBaseEntity::SetGravityScale 调用句柄。");
+
+        _gravityTouchDetour.AttachBySignature(core, "CTriggerGravity::GravityTouch", original =>
+            (pEntity, pOther) =>
+            {
+                if (HandleGravityTouching(pEntity, pOther))
+                    return;
+
+                original()(pEntity, pOther);
+            });
 
         try
         {
-            ResolveSetGravityScaleFunction();
-
-            _gravityTouchDetour.AttachBySignature(core, "CTriggerGravity::GravityTouch", original =>
-                (pEntity, pOther) =>
+            _precacheDetour.AttachByVTable(core, "server", "CTriggerGravity", "CBaseEntity::Precache", original =>
+                (pEntity, pContext) =>
                 {
-                    if (HandleGravityTouching(pEntity, pOther))
-                        return;
-
-                    original()(pEntity, pOther);
+                    original()(pEntity, pContext);
+                    if (pContext != null && pContext->m_pKeyValues != 0)
+                        OnPrecache(pContext->m_pKeyValues);
                 });
-
-            try
-            {
-                _precacheDetour.AttachByVTable(core, "server", "CTriggerGravity", "CBaseEntity::Precache", original =>
-                    (pEntity, pContext) =>
-                    {
-                        original()(pEntity, pContext);
-                        if (pContext != null && pContext->m_pKeyValues != 0)
-                            OnPrecache(pContext->m_pKeyValues);
-                    });
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "{ServiceName} Precache hook 安装失败（非致命）。", ServiceName);
-            }
-
-            core.Event.OnMapLoad += OnMapReset;
-            core.Event.OnMapUnload += OnMapUnload;
-            AttachEndTouchHook();
-            _installed = true;
-
-            logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-            Uninstall();
-            throw;
+            logger.LogWarning(ex, "{ServiceName} Precache hook 安装失败（非致命）。", ServiceName);
         }
+
+        core.Event.OnMapUnload += OnMapUnload;
+        core.GameHooks.Entities.EndTouch.Post += OnEndTouchPost;
+        _installed = true;
+
+        logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
     }
 
     public void Uninstall()
@@ -90,16 +81,10 @@ public unsafe sealed class GravityTouchFixService(
         var wasInstalled = _installed;
         _installed = false;
 
-        try { _gravityTouchDetour.Detach(); }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} GravityTouch hook 失败。", ServiceName); }
-
-        try { _precacheDetour.Detach(); }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} Precache hook 失败。", ServiceName); }
-
-        DetachEndTouchHook();
-
-        try { core.Event.OnMapLoad -= OnMapReset; } catch { }
-        try { core.Event.OnMapUnload -= OnMapUnload; } catch { }
+        _gravityTouchDetour.Detach();
+        _precacheDetour.Detach();
+        core.GameHooks.Entities.EndTouch.Post -= OnEndTouchPost;
+        core.Event.OnMapUnload -= OnMapUnload;
 
         _setGravityScaleFunc = null;
         _gravityMap.Clear();
@@ -109,47 +94,7 @@ public unsafe sealed class GravityTouchFixService(
             logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
     }
 
-    private void ResolveSetGravityScaleFunction()
-    {
-        try
-        {
-            var sig = core.GameData.GetSignature("CBaseEntity::SetGravityScale");
-            if (sig != 0)
-                _setGravityScaleFunc = core.Memory.GetUnmanagedFunctionByAddress<CBaseEntity_SetGravityScaleDelegate>(sig);
-
-            if (_setGravityScaleFunc is null)
-                logger.LogWarning("{ServiceName} 未找到 CBaseEntity::SetGravityScale 签名，将回退原版重力逻辑。", ServiceName);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "{ServiceName} 初始化 SetGravityScale 失败。", ServiceName);
-        }
-    }
-
-    private void AttachEndTouchHook()
-    {
-        if (_endTouchAttached)
-            return;
-
-        core.GameHooks.Entities.EndTouch.Post += OnEndTouchPost;
-        _endTouchAttached = true;
-    }
-
-    private void DetachEndTouchHook()
-    {
-        if (!_endTouchAttached)
-            return;
-
-        try { core.GameHooks.Entities.EndTouch.Post -= OnEndTouchPost; }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} EndTouch hook 失败。", ServiceName); }
-        finally { _endTouchAttached = false; }
-    }
-
-    private void OnMapReset(IOnMapLoadEvent @event) => ClearMapState();
-
-    private void OnMapUnload(IOnMapUnloadEvent @event) => ClearMapState();
-
-    private void ClearMapState()
+    private void OnMapUnload(IOnMapUnloadEvent @event)
     {
         _gravityMap.Clear();
         _entityGravityCache.Clear();
@@ -174,7 +119,7 @@ public unsafe sealed class GravityTouchFixService(
 
     private bool HandleGravityTouching(nint pEntity, nint pOther)
     {
-        if (_gravityMap.Count == 0 || _setGravityScaleFunc is null || pEntity == 0 || pOther == 0)
+        if (_gravityMap.Count == 0 || pEntity == 0 || pOther == 0)
             return false;
 
         try
@@ -207,9 +152,6 @@ public unsafe sealed class GravityTouchFixService(
 
     private void OnEndTouchPost(ref EndTouchEntityPostContext ctx)
     {
-        if (_setGravityScaleFunc is null)
-            return;
-
         try
         {
             var trigger = ctx.Params.Entity;
@@ -217,12 +159,8 @@ public unsafe sealed class GravityTouchFixService(
             if (trigger is null || !trigger.IsValid || other is null || !other.IsValid)
                 return;
 
-            if (!string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
-                return;
-
-            var handleRaw = trigger.Entity?.EntityHandle.Raw ?? 0u;
-            if ((handleRaw == 0u || !_entityGravityCache.ContainsKey(handleRaw)) &&
-                !string.Equals(trigger.DesignerName, "trigger_gravity", StringComparison.Ordinal))
+            if (!string.Equals(trigger.DesignerName, "trigger_gravity", StringComparison.Ordinal) ||
+                !string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
             {
                 return;
             }
@@ -261,11 +199,8 @@ public unsafe sealed class GravityTouchFixService(
 
     private void SetGravityScale(CBaseEntity entity, float gravityScale)
     {
-        if (_setGravityScaleFunc is null || !entity.IsValid)
-            return;
-
         // 先调用原生函数，避免预先写入相同值导致原生函数早退跳过内部同步
-        _setGravityScaleFunc.Call(entity.Address, gravityScale);
+        _setGravityScaleFunc!.Call(entity.Address, gravityScale);
 
         if (entity.GravityScale != gravityScale)
         {

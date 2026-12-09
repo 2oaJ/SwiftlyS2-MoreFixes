@@ -24,28 +24,18 @@ public static class GameFunctions
     private static nint _pEntitySystem;
     private static CGameEntitySystem__FindEntityByName_t? _fnFindEntityByName;
     private static CBaseEntity__SetGroundEntity_t? _fnSetGroundEntity;
-    private static bool _entityFinderResolved;
-    private static bool _setGroundEntityResolved;
 
-    public static void Setup(ISwiftlyCore core)
+    public static unsafe void Setup(ISwiftlyCore core)
     {
         _core = core;
-        ResetResolvedState();
-    }
+        _fnFindEntityByName = Marshal.GetDelegateForFunctionPointer<CGameEntitySystem__FindEntityByName_t>(
+            core.GameData.GetSignature("CGameEntitySystem_FindEntityByName"));
+        _fnSetGroundEntity = Marshal.GetDelegateForFunctionPointer<CBaseEntity__SetGroundEntity_t>(
+            core.GameData.GetSignature("CBaseEntity::SetGroundEntity"));
 
-    public static void Reset()
-    {
-        _core = null;
-        ResetResolvedState();
-    }
-
-    private static void ResetResolvedState()
-    {
-        _pEntitySystem = 0;
-        _fnFindEntityByName = null;
-        _fnSetGroundEntity = null;
-        _entityFinderResolved = false;
-        _setGroundEntityResolved = false;
+        var offset = core.GameData.GetOffset("GameEntitySystem");
+        var pGameResourceService = core.Memory.GetInterfaceByName(GameResourceServiceServerInterface)!.Value;
+        _pEntitySystem = *(nint*)(pGameResourceService + offset);
     }
 
     public static unsafe CBaseEntity? UTIL_FindEntityByName(
@@ -56,7 +46,7 @@ public static class GameFunctions
         CEntityInstance? caller = null,
         nint pFilter = 0)
     {
-        if (string.IsNullOrEmpty(szName) || !EnsureEntityFinder())
+        if (string.IsNullOrEmpty(szName))
             return null;
 
         nint startAddr = startEntity?.Address ?? 0;
@@ -89,83 +79,9 @@ public static class GameFunctions
             }
         }
 
-        if (res == 0)
-            return null;
-
-        return _core?.EntitySystem.GetEntityByAddress(res)?.As<CBaseEntity>();
+        return res != 0 ? _core!.EntitySystem.GetEntityByAddress(res)?.As<CBaseEntity>() : null;
     }
 
-    public static void SetGroundEntity(this CBaseEntity ent, CBaseEntity? target)
-    {
-        if (!EnsureSetGroundEntity())
-            return;
-
+    public static void SetGroundEntity(this CBaseEntity ent, CBaseEntity? target) =>
         _fnSetGroundEntity!(ent.Address, target?.Address ?? 0, 0);
-    }
-
-    private static unsafe bool EnsureEntityFinder()
-    {
-        if (_entityFinderResolved)
-            return _fnFindEntityByName is not null && _pEntitySystem != 0;
-
-        _entityFinderResolved = true;
-        var core = _core;
-        if (core is null)
-            return false;
-
-        try
-        {
-            var sig = core.GameData.GetSignature("CGameEntitySystem_FindEntityByName");
-            if (sig == 0)
-                return false;
-
-            var offset = core.GameData.GetOffset("GameEntitySystem");
-            if (offset <= 0)
-                return false;
-
-            var pGameResourceService = core.Memory.GetInterfaceByName(GameResourceServiceServerInterface);
-            if (!pGameResourceService.HasValue || pGameResourceService.Value == 0)
-                return false;
-
-            var entitySystem = *(nint*)(pGameResourceService.Value + offset);
-            if (entitySystem == 0)
-                return false;
-
-            _fnFindEntityByName = Marshal.GetDelegateForFunctionPointer<CGameEntitySystem__FindEntityByName_t>(sig);
-            _pEntitySystem = entitySystem;
-            return true;
-        }
-        catch
-        {
-            _fnFindEntityByName = null;
-            _pEntitySystem = 0;
-            return false;
-        }
-    }
-
-    private static bool EnsureSetGroundEntity()
-    {
-        if (_setGroundEntityResolved)
-            return _fnSetGroundEntity is not null;
-
-        _setGroundEntityResolved = true;
-        var core = _core;
-        if (core is null)
-            return false;
-
-        try
-        {
-            var sig = core.GameData.GetSignature("CBaseEntity::SetGroundEntity");
-            if (sig == 0)
-                return false;
-
-            _fnSetGroundEntity = Marshal.GetDelegateForFunctionPointer<CBaseEntity__SetGroundEntity_t>(sig);
-            return true;
-        }
-        catch
-        {
-            _fnSetGroundEntity = null;
-            return false;
-        }
-    }
 }
