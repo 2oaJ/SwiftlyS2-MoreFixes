@@ -1,4 +1,5 @@
 ﻿using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Diagnostics.CodeAnalysis;
@@ -8,60 +9,65 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes;
 
 public static class Extensions
 {
-    private static ISwiftlyCore? _core;
-    private static Type? _nativeCEntityKeyValues;
-    private static MethodInfo? _fnNativeCEntityKeyValues__GetString;
-    private static MethodInfo? _fnNativeCEntityKeyValues__GetValue;
+    public const uint EntityMurmurHashSeed = 0x97984357;
+    public const uint EntityUniqueInvalid = ~0u;
 
-    private enum CEntityKeyValuesValueKind
-    {
-        Bool,
-        Int32,
-        UInt32,
-        Int64,
-        UInt64,
-        Float,
-        Double,
-        Ptr,
-        StringToken,
-        Color,
-        Vector,
-        Vector2D,
-        Vector4D,
-        QAngle
-    }
+    private const int KeyValuesFloatKind = 5;
+
+    private static ISwiftlyCore? _core;
+    private static Func<nint, string, string>? _kvGetString;
+    private static Action<nint, string, int, nint>? _kvGetValue;
 
     public static void Setup(ISwiftlyCore core)
     {
         _core = core;
-        _nativeCEntityKeyValues = Type.GetType("SwiftlyS2.Core.Natives.NativeCEntityKeyValues, SwiftlyS2.CS2");
-        _fnNativeCEntityKeyValues__GetString = _nativeCEntityKeyValues!.GetMethod("GetString", BindingFlags.Public | BindingFlags.Static | BindingFlags.InvokeMethod);
-        _fnNativeCEntityKeyValues__GetValue = _nativeCEntityKeyValues!.GetMethod("GetValue", BindingFlags.Public | BindingFlags.Static | BindingFlags.InvokeMethod);
+        // 生产宿主运行于 SwiftlyS2 1.4.14+/1.5.x（编译期仍锁定 1.4.2-beta.25），NativeCEntityKeyValues 为 internal，通过委托直接绑定 GetValue
+        var nativeType = Type.GetType("SwiftlyS2.Core.Natives.NativeCEntityKeyValues, SwiftlyS2.CS2")
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues 类型。");
+
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+        _kvGetString = nativeType.GetMethod("GetString", flags, [typeof(nint), typeof(string)])
+            ?.CreateDelegate<Func<nint, string, string>>()
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues.GetString 方法。");
+        _kvGetValue = nativeType.GetMethod("GetValue", flags, [typeof(nint), typeof(string), typeof(int), typeof(nint)])
+            ?.CreateDelegate<Action<nint, string, int, nint>>()
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues.GetValue 方法。");
     }
 
-    public static bool IsPlayerAlive(this CCSPlayerPawn? pawn)
+    public static bool TryParseConVarBool(string? raw, out bool value)
     {
-        if (!pawn.Valid())
+        if (bool.TryParse(raw, out value))
+            return true;
+
+        if (int.TryParse(raw, out var numeric))
         {
-            return false;
+            value = numeric != 0;
+            return true;
         }
 
-        return (LifeState_t)pawn.LifeState == LifeState_t.LIFE_ALIVE;
+        value = false;
+        return false;
     }
+
+    public static uint HashHammerUniqueId(string? hammerUniqueId)
+    {
+        if (string.IsNullOrEmpty(hammerUniqueId))
+            return EntityUniqueInvalid;
+
+        return MurmurHash2.HashStringLowercase(hammerUniqueId, EntityMurmurHashSeed);
+    }
+
+    public static uint GetEntityUniqueHash(this CBaseEntity entity) =>
+        HashHammerUniqueId(entity.UniqueHammerID);
+
+    public static bool IsPlayerAlive([NotNullWhen(true)] this CCSPlayerPawn? pawn) =>
+        pawn.Valid() && (LifeState_t)pawn.LifeState == LifeState_t.LIFE_ALIVE;
 
     public static bool Valid([NotNullWhen(true)] this CBasePlayerPawn? pawn)
     {
         try
         {
-            if (pawn is null)
-            {
-                return false;
-            }
-            if (!pawn.IsValid)
-            {
-                return false;
-            }
-            return true;
+            return pawn is not null && pawn.IsValid;
         }
         catch
         {
@@ -73,41 +79,29 @@ public static class Extensions
     {
         matrix3x4_t mat = new();
 
-        // 获取绝对旋转和位置
         QAngle angles = node.AbsRotation;
         Vector pos = node.AbsOrigin;
 
-        // 使用QAngle的属性直接访问
-        float yawRad = angles.Yaw * MathF.PI / 180f;   // 使用MathF.PI / 180f 作为DEG2RAD
-        float pitchRad = angles.Pitch * MathF.PI / 180f;
-        float rollRad = angles.Roll * MathF.PI / 180f;
+        const float deg2Rad = MathF.PI / 180f;
+        (float sy, float cy) = MathF.SinCos(angles.Yaw * deg2Rad);
+        (float sp, float cp) = MathF.SinCos(angles.Pitch * deg2Rad);
+        (float sr, float cr) = MathF.SinCos(angles.Roll * deg2Rad);
 
-        float sy = MathF.Sin(yawRad);
-        float cy = MathF.Cos(yawRad);
-        float sp = MathF.Sin(pitchRad);
-        float cp = MathF.Cos(pitchRad);
-        float sr = MathF.Sin(rollRad);
-        float cr = MathF.Cos(rollRad);
-
-        // 预计算
         float crcy = cr * cy;
         float crsy = cr * sy;
         float srcy = sr * cy;
         float srsy = sr * sy;
 
-        // 填充矩阵（第0行）
         mat[0, 0] = cp * cy;
         mat[0, 1] = sp * srcy - crsy;
         mat[0, 2] = sp * crcy + srsy;
         mat[0, 3] = pos.X;
 
-        // 填充矩阵（第1行）
         mat[1, 0] = cp * sy;
         mat[1, 1] = sp * srsy + crcy;
         mat[1, 2] = sp * crsy - srcy;
         mat[1, 3] = pos.Y;
 
-        // 填充矩阵（第2行）
         mat[2, 0] = -sp;
         mat[2, 1] = sr * cp;
         mat[2, 2] = cr * cp;
@@ -122,29 +116,24 @@ public static class Extensions
         ref var nextPrimaryAttackTick = ref weapon.NextPrimaryAttackTick.Value;
         ref var nextSecondaryAttackTick = ref weapon.NextSecondaryAttackTick.Value;
 
-        nextPrimaryAttackTick = int.Max(nextPrimaryAttackTick, globals.TickCount + 24);
-        nextSecondaryAttackTick = int.Max(nextSecondaryAttackTick, globals.TickCount + 24);
+        int disarmUntil = globals.TickCount + 24;
+        nextPrimaryAttackTick = int.Max(nextPrimaryAttackTick, disarmUntil);
+        nextSecondaryAttackTick = int.Max(nextSecondaryAttackTick, disarmUntil);
     }
 
-    public static bool IsBot(this CBasePlayerController controller)
-    {
-        return (controller.Flags & (uint)Flags_t.FL_FAKECLIENT) != 0;
-    }
+    public static bool IsBot(this CBasePlayerController controller) =>
+        (controller.Flags & (uint)Flags_t.FL_FAKECLIENT) != 0;
 
-    public static string NativeCEntityKeyValues__GetString(nint pEntityKv, string key)
-    {
-        return (string)_fnNativeCEntityKeyValues__GetString!.Invoke(null, [pEntityKv, key])!;
-    }
+    public static string NativeCEntityKeyValues__GetString(nint pEntityKv, string key) =>
+        pEntityKv != 0 ? _kvGetString!(pEntityKv, key) ?? string.Empty : string.Empty;
 
-    public static float NativeCEntityKeyValues__GetFloat(nint pEntityKv, string key)
+    public static unsafe float NativeCEntityKeyValues__GetFloat(nint pEntityKv, string key)
     {
+        if (pEntityKv == 0)
+            return 0f;
+
         float value = default;
-
-        unsafe
-        {
-            _ = _fnNativeCEntityKeyValues__GetValue!.Invoke(null, [pEntityKv, key, CEntityKeyValuesValueKind.Float, (nint)(&value)])!;
-        }
-
+        _kvGetValue!(pEntityKv, key, KeyValuesFloatKind, (nint)(&value));
         return value;
     }
 }

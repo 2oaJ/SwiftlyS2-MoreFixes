@@ -1,394 +1,214 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Events;
+using SwiftlyS2.Shared.GameHooks;
 using SwiftlyS2.Shared.Memory;
-using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.SchemaDefinitions;
-using System.Collections.Concurrent;
 using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 using static ZombiEden.CS2.SwiftlyS2.Fixes.Extensions;
 using static ZombiEden.CS2.SwiftlyS2.Fixes.Sdk.GameTypes;
 
-namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
+namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
+
+/// <summary>
+/// ÈáçÂäõËß¶Âèë‰øÆÂ§çÔºàÂèÇËÄÉ CS2Fixes: CTriggerGravityHandlerÔºâ„ÄÇ
+/// </summary>
+public unsafe sealed class GravityTouchFixService(
+    ISwiftlyCore core,
+    ILogger<GravityTouchFixService> logger) : IGameFixService
 {
-    /// <summary>
-    /// ÷ÿ¡¶¥•∑¢–ﬁ∏¥
-    /// ≤Œøº CS2Fixes: CTriggerGravityHandler
-    /// </summary>
-    public class GravityTouchFixService(
-        ISwiftlyCore core,
-        ILogger<IGravityTouchFixService> logger) : IGravityTouchFixService
+    private delegate void CTriggerGravity_GravityTouchDelegate(nint pEntity, nint pOther);
+    private delegate void CTriggerGravity_PrecacheDelegate(nint pEntity, CEntityPrecacheContext* pContext);
+    private delegate void CBaseEntity_SetGravityScaleDelegate(nint pEntity, float flGravityScale);
+
+    private const float DefaultGravityScale = 1.0f;
+
+    public string ServiceName => "GravityTouchFix";
+
+    private readonly ManagedDetour<CTriggerGravity_GravityTouchDelegate> _gravityTouchDetour = new();
+    private readonly ManagedDetour<CTriggerGravity_PrecacheDelegate> _precacheDetour = new();
+    private readonly Dictionary<uint, float> _gravityMap = [];
+    private readonly Dictionary<uint, float> _entityGravityCache = [];
+
+    private IUnmanagedFunction<CBaseEntity_SetGravityScaleDelegate>? _setGravityScaleFunc;
+    private bool _installed;
+
+    public void Install()
     {
-        private delegate void CTriggerGravity_GravityTouchDelegate(nint pEntity, nint pOther);
-        private unsafe delegate void CTriggerGravity_PrecacheDelegate(nint pEntity, CEntityPrecacheContext* pContext);
-        private delegate void CTriggerGravity_EndTouchDelegate(nint pEntity, nint pOther);
-        private delegate void CBaseEntity_SetGravityScaleDelegate(nint pEntity, float flGravityScale);
+        if (_installed)
+            return;
 
-        private const uint ENTITY_MURMURHASH_SEED = 0x97984357;
-        private const uint ENTITY_UNIQUE_INVALID = ~0u;
-        private const float DEFAULT_GRAVITY_SCALE = 1.0f;
+        var sig = core.GameData.GetSignature("CBaseEntity::SetGravityScale");
+        if (sig == 0)
+            throw new InvalidOperationException("Êú™ÊâæÂà∞ CBaseEntity::SetGravityScale Á≠æÂêç„ÄÇ");
 
-        public string ServiceName => "GravityTouchFix";
+        _setGravityScaleFunc = core.Memory.GetUnmanagedFunctionByAddress<CBaseEntity_SetGravityScaleDelegate>(sig)
+            ?? throw new InvalidOperationException("Êó†Ê≥ïÂàõÂª∫ CBaseEntity::SetGravityScale Ë∞ÉÁî®Âè•ÊüÑ„ÄÇ");
 
-        private Guid? _gravityTouchHookId;
-        private Guid? _precacheHookId;
-        private Guid? _endTouchHookId;
-
-        private IUnmanagedFunction<CTriggerGravity_GravityTouchDelegate>? _gravityTouchHook;
-        private IUnmanagedFunction<CTriggerGravity_PrecacheDelegate>? _precacheHook;
-        private IUnmanagedFunction<CTriggerGravity_EndTouchDelegate>? _endTouchHook;
-        private IUnmanagedFunction<CBaseEntity_SetGravityScaleDelegate>? _setGravityScaleFunc;
-
-        // ¥Ê¥¢ µÃÂ Hash -> ÷ÿ¡¶÷µ”≥…‰£®∂‘”¶ C++ µƒ s_gravityMap£©
-        private readonly ConcurrentDictionary<uint, float> _gravityMap = new();
-
-        #region Install/Uninstall
-
-        public void Install()
-        {
-            try
+        _gravityTouchDetour.AttachBySignature(core, "CTriggerGravity::GravityTouch", original =>
+            (pEntity, pOther) =>
             {
-                InitializeSetGravityScaleFunction();
-                InstallGravityTouchHook();
-                InstallPrecacheHook();
-                InstallEndTouchHook();
+                if (HandleGravityTouching(pEntity, pOther))
+                    return;
 
-                core.Event.OnMapLoad += OnMapLoad;
-
-                logger.LogInformation($"{ServiceName} installed successfully");
-            }
-            catch (Exception ex)
-            {
-                logger.LogError($"Failed to install {ServiceName}: {ex.Message}");
-                throw;
-            }
-        }
-
-        public void Uninstall()
-        {
-            if (_gravityTouchHookId.HasValue && _gravityTouchHook != null)
-            {
-                _gravityTouchHook.RemoveHook(_gravityTouchHookId.Value);
-            }
-
-            if (_precacheHookId.HasValue && _precacheHook != null)
-            {
-                _precacheHook.RemoveHook(_precacheHookId.Value);
-            }
-
-            if (_endTouchHookId.HasValue && _endTouchHook != null)
-            {
-                _endTouchHook.RemoveHook(_endTouchHookId.Value);
-            }
-
-            core.Event.OnMapLoad -= OnMapLoad;
-
-            _gravityMap.Clear();
-
-            logger.LogInformation($"{ServiceName} uninstalled");
-        }
-
-        #endregion
-
-        #region Hook Installation
-
-        private void InitializeSetGravityScaleFunction()
-        {
-            try
-            {
-                var signature = core.GameData.GetSignature("CBaseEntity::SetGravityScale");
-                _setGravityScaleFunc = core.Memory.GetUnmanagedFunctionByAddress<CBaseEntity_SetGravityScaleDelegate>(signature);
-
-                if (_setGravityScaleFunc == null)
-                {
-                    logger.LogWarning("SetGravityScale function not found");
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogError($"Failed to initialize SetGravityScale: {ex.Message}");
-            }
-        }
-
-        private void InstallGravityTouchHook()
-        {
-            var signature = core.GameData.GetSignature("CTriggerGravity::GravityTouch");
-            _gravityTouchHook = core.Memory.GetUnmanagedFunctionByAddress<CTriggerGravity_GravityTouchDelegate>(signature);
-
-            if (_gravityTouchHook == null)
-            {
-                throw new Exception("Failed to find CTriggerGravity::GravityTouch signature");
-            }
-
-            _gravityTouchHookId = _gravityTouchHook.AddHook(original =>
-            {
-                return (nint pEntity, nint pOther) =>
-                {
-                    if (HandleGravityTouching(pEntity, pOther))
-                    {
-                        return;
-                    }
-                    original()(pEntity, pOther);
-                };
+                original()(pEntity, pOther);
             });
 
-            logger.LogDebug("GravityTouch hook installed");
-        }
-
-        private unsafe void InstallPrecacheHook()
+        try
         {
-            try
-            {
-                // ªÒ»° CTriggerGravity –È±Ì
-                var vtable = core.Memory.GetVTableAddress("server", "CTriggerGravity");
-                if (!vtable.HasValue)
+            _precacheDetour.AttachByVTable(core, "server", "CTriggerGravity", "CBaseEntity::Precache", original =>
+                (pEntity, pContext) =>
                 {
-                    logger.LogWarning("Failed to find CTriggerGravity vtable, Precache hook skipped");
-                    return;
-                }
-
-                // ªÒ»° Precache ∆´“∆
-                var offset = core.GameData.GetOffset("CBaseEntity::Precache");
-                if (offset == -1)
-                {
-                    logger.LogWarning("Failed to find CBaseEntity::Precache offset");
-                    return;
-                }
-
-                // Õ®π˝–È±Ì+∆´“∆¥¥Ω® Hook
-                _precacheHook = core.Memory.GetUnmanagedFunctionByVTable<CTriggerGravity_PrecacheDelegate>(vtable.Value, offset);
-
-                if (_precacheHook == null)
-                {
-                    logger.LogWarning("Failed to create Precache hook function");
-                    return;
-                }
-
-                _precacheHookId = _precacheHook.AddHook(original =>
-                {
-                    return (pEntity, pContext) =>
-                    {
-                        original()(pEntity, pContext);
+                    original()(pEntity, pContext);
+                    if (pContext != null && pContext->m_pKeyValues != 0)
                         OnPrecache(pContext->m_pKeyValues);
-                    };
                 });
-
-                logger.LogDebug("Precache hook installed (VTable)");
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning($"Precache hook installation failed (non-critical): {ex.Message}");
-            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "{ServiceName} Precache hook ÂÆâË£ÖÂ§±Ë¥•ÔºàÈùûËá¥ÂëΩÔºâ„ÄÇ", ServiceName);
         }
 
-        private void InstallEndTouchHook()
+        core.Event.OnMapUnload += OnMapUnload;
+        core.GameHooks.Entities.EndTouch.Post += OnEndTouchPost;
+        _installed = true;
+
+        logger.LogInformation("{ServiceName} ÂÆâË£ÖÂÆåÊàê„ÄÇ", ServiceName);
+    }
+
+    public void Uninstall()
+    {
+        var wasInstalled = _installed;
+        _installed = false;
+
+        _gravityTouchDetour.Detach();
+        _precacheDetour.Detach();
+        core.GameHooks.Entities.EndTouch.Post -= OnEndTouchPost;
+        core.Event.OnMapUnload -= OnMapUnload;
+
+        _setGravityScaleFunc = null;
+        _gravityMap.Clear();
+        _entityGravityCache.Clear();
+
+        if (wasInstalled)
+            logger.LogInformation("{ServiceName} Â∑≤Âç∏ËΩΩ„ÄÇ", ServiceName);
+    }
+
+    private void OnMapUnload(IOnMapUnloadEvent @event)
+    {
+        _gravityMap.Clear();
+        _entityGravityCache.Clear();
+    }
+
+    private void OnPrecache(nint pEntityKv)
+    {
+        var hammerUniqueId = NativeCEntityKeyValues__GetString(pEntityKv, "hammerUniqueId");
+        if (string.IsNullOrEmpty(hammerUniqueId))
+            return;
+
+        var classname = NativeCEntityKeyValues__GetString(pEntityKv, "classname");
+        if (!string.Equals(classname, "trigger_gravity", StringComparison.Ordinal))
+            return;
+
+        var hash = HashHammerUniqueId(hammerUniqueId);
+        if (hash == EntityUniqueInvalid)
+            return;
+
+        _gravityMap[hash] = NativeCEntityKeyValues__GetFloat(pEntityKv, "gravity");
+    }
+
+    private bool HandleGravityTouching(nint pEntity, nint pOther)
+    {
+        if (_gravityMap.Count == 0 || pEntity == 0 || pOther == 0)
+            return false;
+
+        try
         {
-            try
-            {
-                // ªÒ»° CTriggerGravity –È±Ì
-                var vtable = core.Memory.GetVTableAddress("server", "CTriggerGravity");
-                if (!vtable.HasValue)
-                {
-                    logger.LogWarning("Failed to find CTriggerGravity vtable, EndTouch hook skipped");
-                    return;
-                }
-
-                // ªÒ»° EndTouch ∆´“∆
-                var offset = core.GameData.GetOffset("CBaseEntity::EndTouch");
-                if (offset == -1)
-                {
-                    logger.LogWarning("Failed to find CBaseEntity::EndTouch offset");
-                    return;
-                }
-
-                // Õ®π˝–È±Ì+∆´“∆¥¥Ω® Hook
-                _endTouchHook = core.Memory.GetUnmanagedFunctionByVTable<CTriggerGravity_EndTouchDelegate>(vtable.Value, offset);
-
-                if (_endTouchHook == null)
-                {
-                    logger.LogWarning("Failed to create EndTouch hook function");
-                    return;
-                }
-
-                _endTouchHookId = _endTouchHook.AddHook(original =>
-                {
-                    return (nint pEntity, nint pOther) =>
-                    {
-                        original()(pEntity, pOther);
-                        OnEndTouch(pEntity, pOther);
-                    };
-                });
-
-                logger.LogDebug("EndTouch hook installed (VTable)");
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning($"EndTouch hook installation failed (non-critical): {ex.Message}");
-            }
-        }
-
-        #endregion
-
-        #region Hook Callbacks
-
-        private void OnMapLoad(IOnMapLoadEvent @event)
-        {
-            _gravityMap.Clear();
-        }
-
-        /// <summary>
-        /// Hook_CTriggerGravityPrecache
-        /// </summary>
-        private void OnPrecache(nint pEntityKV)
-        {
-            var hammerUniqueId = NativeCEntityKeyValues__GetString(pEntityKV, "hammerUniqueId");
-            if (string.IsNullOrEmpty(hammerUniqueId))
-            {
-                return;
-            }
-
-            var classname = NativeCEntityKeyValues__GetString(pEntityKV, "classname");
-            if (string.IsNullOrEmpty(classname) || !classname.Equals("trigger_gravity"))
-            {
-                return;
-            }
-
-            var hEntity = MurmurHash2.HashStringLowercase(hammerUniqueId, ENTITY_MURMURHASH_SEED);
-            var flGravity = NativeCEntityKeyValues__GetFloat(pEntityKV, "gravity");
-            _gravityMap[hEntity] = flGravity;
-        }
-
-        /// <summary>
-        /// CTriggerGravityHandler::GravityTouching
-        /// </summary>
-        private bool HandleGravityTouching(nint pEntity, nint pOther)
-        {
-            try
-            {
-                var entity = core.Memory.ToSchemaClass<CBaseEntity>(pEntity);
-                var other = core.Memory.ToSchemaClass<CBaseEntity>(pOther);
-
-                var entityId = GetEntityUnique(entity);
-                if (entityId == ENTITY_UNIQUE_INVALID)
-                    return false;
-
-                if (!_gravityMap.TryGetValue(entityId, out var gravity))
-                    return false;
-
-                if (other.DesignerName != "player")
-                    return false;
-                var pawn = other.As<CCSPlayerPawn>();
-                if (!pawn.Valid() || !pawn.IsPlayerAlive())
-                    return false;
-
-                SetGravityScale(pawn, gravity);
-
-                logger.LogTrace($"Applied gravity {gravity} to pawn");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError($"Error in HandleGravityTouching: {ex.Message}");
+            var entity = core.Memory.ToSchemaClass<CBaseEntity>(pEntity);
+            var other = core.Memory.ToSchemaClass<CBaseEntity>(pOther);
+            if (entity is null || !entity.IsValid || other is null || !other.IsValid)
                 return false;
-            }
-        }
 
-        /// <summary>
-        /// CTriggerGravityHandler::OnEndTouch
-        /// </summary>
-        private void OnEndTouch(nint pEntity, nint pOther)
+            if (!TryGetTriggerGravity(entity, out var gravity))
+                return false;
+
+            if (!string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
+                return false;
+
+            var pawn = other.As<CCSPlayerPawn>();
+            if (!pawn.IsPlayerAlive())
+                return false;
+
+            SetGravityScale(pawn, gravity);
+            logger.LogTrace("{ServiceName} Â∑≤Â∫îÁî®ÈáçÂäõ {Gravity}", ServiceName, gravity);
+            return true;
+        }
+        catch (Exception ex)
         {
-            try
-            {
-                var trigger = core.Memory.ToSchemaClass<CBaseEntity>(pEntity);
-                var other = core.Memory.ToSchemaClass<CBaseEntity>(pOther);
-
-                // ÷ª¥¶¿ÌÕÊº“
-                if (other.DesignerName != "player" || trigger.DesignerName != "trigger_gravity")
-                    return;
-                var pawn = other.As<CCSPlayerPawn>();
-                if (!pawn.Valid() || !pawn.IsPlayerAlive())
-                    return;
-
-                // ª÷∏¥ƒ¨»œ÷ÿ¡¶
-                SetGravityScale(pawn, DEFAULT_GRAVITY_SCALE);
-
-                logger.LogTrace("Restored default gravity on EndTouch");
-            }
-            catch (Exception ex)
-            {
-                logger.LogError($"Error in OnEndTouch: {ex.Message}");
-            }
+            logger.LogError(ex, "{ServiceName} Â§ÑÁêÜ GravityTouch ÂºÇÂ∏∏„ÄÇ", ServiceName);
+            return false;
         }
+    }
 
-        #endregion
-
-        #region Helper Methods
-
-        private void SetGravityScale(CBaseEntity pEntity, float flGravityScale)
+    private void OnEndTouchPost(ref EndTouchEntityPostContext ctx)
+    {
+        try
         {
-            try
+            var trigger = ctx.Params.Entity;
+            var other = ctx.Params.OtherEntity;
+            if (trigger is null || !trigger.IsValid || other is null || !other.IsValid)
+                return;
+
+            if (!string.Equals(trigger.DesignerName, "trigger_gravity", StringComparison.Ordinal) ||
+                !string.Equals(other.DesignerName, "player", StringComparison.Ordinal))
             {
-                if (_setGravityScaleFunc == null || pEntity == null || !pEntity.IsValid)
-                    return;
-                pEntity.GravityScale = flGravityScale;
-                pEntity.GravityScaleUpdated();
-                pEntity.ActualGravityScale = flGravityScale;
-                _setGravityScaleFunc.Call(pEntity.Address, flGravityScale);
+                return;
             }
-            catch (Exception ex)
-            {
-                logger.LogError($"Error in SetGravityScale: {ex.Message}");
-            }
-        }
 
-        private uint GetEntityUnique(CBaseEntity entity)
+            var pawn = other.As<CCSPlayerPawn>();
+            if (!pawn.IsPlayerAlive())
+                return;
+
+            SetGravityScale(pawn, DefaultGravityScale);
+            logger.LogTrace("{ServiceName} EndTouch Â∑≤ÊÅ¢Â§çÈªòËÆ§ÈáçÂäõ„ÄÇ", ServiceName);
+        }
+        catch (Exception ex)
         {
-            try
-            {
-                string uniqueHammerID = entity.UniqueHammerID;
-                if (string.IsNullOrEmpty(uniqueHammerID))
-                    return ENTITY_UNIQUE_INVALID;
-
-                return MurmurHash2.HashStringLowercase(uniqueHammerID, ENTITY_MURMURHASH_SEED);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError($"Error in GetEntityUnique: {ex.Message}");
-                return ENTITY_UNIQUE_INVALID;
-            }
+            logger.LogError(ex, "{ServiceName} Â§ÑÁêÜ EndTouch ÂºÇÂ∏∏„ÄÇ", ServiceName);
         }
+    }
 
-        #endregion
+    private bool TryGetTriggerGravity(CBaseEntity entity, out float gravity)
+    {
+        var handleRaw = entity.Entity?.EntityHandle.Raw ?? 0u;
+        if (handleRaw != 0u && _entityGravityCache.TryGetValue(handleRaw, out gravity))
+            return true;
 
-        #region Public API
-
-        public void SetEntityGravity(uint entityId, float gravity)
+        var hash = entity.GetEntityUniqueHash();
+        if (hash == EntityUniqueInvalid || !_gravityMap.TryGetValue(hash, out gravity))
         {
-            _gravityMap[entityId] = gravity;
-            logger.LogInformation($"Manually set gravity {gravity} for entity ID 0x{entityId:X}");
+            gravity = 0f;
+            return false;
         }
 
-        public void RemoveEntityGravity(uint entityId)
+        if (handleRaw != 0u)
+            _entityGravityCache[handleRaw] = gravity;
+
+        return true;
+    }
+
+    private void SetGravityScale(CBaseEntity entity, float gravityScale)
+    {
+        // ÂÖàË∞ÉÁî®ÂéüÁîüÂáΩÊï∞ÔºåÈÅøÂÖçÈ¢ÑÂÖàÂÜôÂÖ•Áõ∏ÂêåÂÄºÂØºËá¥ÂéüÁîüÂáΩÊï∞Êó©ÈÄÄË∑≥ËøáÂÜÖÈÉ®ÂêåÊ≠•
+        _setGravityScaleFunc!.Call(entity.Address, gravityScale);
+
+        if (entity.GravityScale != gravityScale)
         {
-            if (_gravityMap.TryRemove(entityId, out var removedGravity))
-            {
-                logger.LogInformation($"Removed gravity {removedGravity} for entity ID 0x{entityId:X}");
-            }
+            entity.GravityScale = gravityScale;
+            entity.GravityScaleUpdated();
         }
 
-        public float? GetEntityGravity(uint entityId)
-        {
-            return _gravityMap.TryGetValue(entityId, out var gravity) ? gravity : null;
-        }
-
-        public void ClearAllGravity()
-        {
-            var count = _gravityMap.Count;
-            _gravityMap.Clear();
-            logger.LogInformation($"Cleared {count} gravity entries");
-        }
-
-        #endregion
+        if (entity.ActualGravityScale != gravityScale)
+            entity.ActualGravityScale = gravityScale;
     }
 }

@@ -18,47 +18,43 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
     )]
     public partial class Fixes(ISwiftlyCore core) : BasePlugin(core)
     {
-        private readonly List<IGameFixService> _fixServices = new();
+        private readonly List<IGameFixService> _fixServices = [];
+        private ServiceProvider? _serviceProvider;
 
         public override void Load(bool hotReload)
         {
-            // 创建依赖注入容器
             var services = new ServiceCollection();
             services.AddSwiftly(Core);
 
             GameFunctions.Setup(Core);
             Extensions.Setup(Core);
 
-            var fixServiceFactories = new List<(string Name, Func<IServiceProvider, IGameFixService> Factory)>();
+            var factories = new List<(string Name, Func<IServiceProvider, IGameFixService> Factory)>();
 
-            AddFixService<ServerMovementUnlockPatchService>(services, fixServiceFactories);
-            AddFixService<FixWaterFloorJumpPatchService>(services, fixServiceFactories);
+            AddFixService<ServerMovementUnlockPatchService>(services, factories);
+            AddFixService<FixWaterFloorJumpPatchService>(services, factories);
+            AddFixService<StripFixService>(services, factories);
+            AddFixService<TriggerPushTouchFixService>(services, factories);
+            AddFixService<GravityTouchFixService>(services, factories);
+            AddFixService<SubtickDisableService>(services, factories);
+            AddFixService<GameUIFixService>(services, factories);
+            AddFixService<BlockParticleMsgsFixService>(services, factories);
+            AddFixService<TeleportBorkenFixService>(services, factories);
+            AddFixService<ShufflePlayerPhysicsSimFixService>(services, factories);
+            AddFixService<PointViewControlFixService>(services, factories);
+            AddFixService<SteamIDFilterFixService>(services, factories);
+            AddFixService<BeamFixService>(services, factories);
+            AddFixService<MathCounterFixService>(services, factories);
+            AddFixService<ScriptListenerService>(services, factories);
 
-            // 注册其他修复服务
-            AddFixService<IStripFixService, StripFixService>(services, fixServiceFactories);
-            AddFixService<ITriggerPushTouchFixService, TriggerPushTouchFixService>(services, fixServiceFactories);
-            AddFixService<IGravityTouchFixService, GravityTouchFixService>(services, fixServiceFactories);
-            AddFixService<ISubtickDisableService, SubtickDisableService>(services, fixServiceFactories);
-            AddFixService<IGameUIFixService, GameUIFixService>(services, fixServiceFactories);
-            AddFixService<IBlockParticleMsgsFixService, BlockParticleMsgsFixService>(services, fixServiceFactories);
-            AddFixService<ITeleportBorkenFixService, TeleportBorkenFixService>(services, fixServiceFactories);
-            AddFixService<IShufflePlayerPhysicsSimFixService, ShufflePlayerPhysicsSimFixService>(services, fixServiceFactories);
-            AddFixService<IPointViewControlFixService, PointViewControlFixService>(services, fixServiceFactories);
-            AddFixService<ISteamIDFilterFixService, SteamIDFilterFixService>(services, fixServiceFactories);
-            AddFixService<IBeamFixService, BeamFixService>(services, fixServiceFactories);
-            AddFixService<IMathCounterFixService, MathCounterFixService>(services, fixServiceFactories);
-            AddFixService<IScriptListenerService, ScriptListenerService>(services, fixServiceFactories);
+            _serviceProvider = services.BuildServiceProvider();
 
-            var serviceProvider = services.BuildServiceProvider();
-
-            // 安装所有服务
-            foreach (var (registrationName, factory) in fixServiceFactories)
+            foreach (var (name, factory) in factories)
             {
                 IGameFixService? service = null;
-
                 try
                 {
-                    service = factory(serviceProvider);
+                    service = factory(_serviceProvider);
                     service.Install();
                     _fixServices.Add(service);
                 }
@@ -72,49 +68,42 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
                         }
                         catch (Exception cleanupEx)
                         {
-                            Core.Logger.LogError(cleanupEx, "Failed to cleanup {RegistrationName} after install failure", registrationName);
+                            Core.Logger.LogError(cleanupEx, "安装失败后清理 {RegistrationName} 异常。", name);
                         }
                     }
 
-                    Core.Logger.LogError(ex, "Failed to install {RegistrationName}", registrationName);
+                    Core.Logger.LogError(ex, "安装 {RegistrationName} 失败。", name);
                 }
             }
         }
 
         public override void Unload()
         {
-            foreach (var service in _fixServices)
+            for (int i = _fixServices.Count - 1; i >= 0; i--)
             {
+                var service = _fixServices[i];
                 try
                 {
                     service.Uninstall();
                 }
                 catch (Exception ex)
                 {
-                    Core.Logger.LogError($"Failed to uninstall {service.ServiceName}: {ex.Message}");
+                    Core.Logger.LogError(ex, "卸载 {ServiceName} 失败。", service.ServiceName);
                 }
             }
 
             _fixServices.Clear();
+            _serviceProvider?.Dispose();
+            _serviceProvider = null;
         }
 
         private static void AddFixService<TImplementation>(
             IServiceCollection services,
-            ICollection<(string Name, Func<IServiceProvider, IGameFixService> Factory)> fixServiceFactories)
+            ICollection<(string Name, Func<IServiceProvider, IGameFixService> Factory)> factories)
             where TImplementation : class, IGameFixService
         {
             services.AddSingleton<TImplementation>();
-            fixServiceFactories.Add((typeof(TImplementation).Name, static sp => sp.GetRequiredService<TImplementation>()));
-        }
-
-        private static void AddFixService<TService, TImplementation>(
-            IServiceCollection services,
-            ICollection<(string Name, Func<IServiceProvider, IGameFixService> Factory)> fixServiceFactories)
-            where TService : class, IGameFixService
-            where TImplementation : class, TService
-        {
-            services.AddSingleton<TService, TImplementation>();
-            fixServiceFactories.Add((typeof(TImplementation).Name, static sp => sp.GetRequiredService<TService>()));
+            factories.Add((typeof(TImplementation).Name, static sp => sp.GetRequiredService<TImplementation>()));
         }
     }
 }
