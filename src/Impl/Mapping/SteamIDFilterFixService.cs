@@ -16,7 +16,6 @@ public sealed class SteamIDFilterFixService(ISwiftlyCore core, ILogger<SteamIDFi
     : ToggleableGameFixServiceBase(core, logger)
 {
     private Guid? _eventPlayerSpawnId;
-    private bool _authorizeAttached;
 
     public override string ServiceName => "SteamIDFilterFix";
     protected override string ConVarName => "sw_map_steamids_enable";
@@ -25,37 +24,18 @@ public sealed class SteamIDFilterFixService(ISwiftlyCore core, ILogger<SteamIDFi
 
     protected override void OnEnable()
     {
-        try
-        {
-            if (!_authorizeAttached)
-            {
-                Core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
-                _authorizeAttached = true;
-            }
-
-            if (!_eventPlayerSpawnId.HasValue)
-                _eventPlayerSpawnId = Core.GameEvent.HookPost<EventPlayerSpawn>(OnPlayerSpawnPost);
-        }
-        catch
-        {
-            OnDisable();
-            throw;
-        }
+        Core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
+        _eventPlayerSpawnId = Core.GameEvent.HookPost<EventPlayerSpawn>(OnPlayerSpawnPost);
     }
 
     protected override void OnDisable()
     {
-        if (_authorizeAttached)
-        {
-            Core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize;
-            _authorizeAttached = false;
-        }
+        Core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize;
 
         if (_eventPlayerSpawnId.HasValue)
         {
-            var id = _eventPlayerSpawnId.Value;
+            Core.GameEvent.Unhook(_eventPlayerSpawnId.Value);
             _eventPlayerSpawnId = null;
-            Core.GameEvent.Unhook(id);
         }
     }
 

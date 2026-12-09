@@ -3,7 +3,6 @@ using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq.Expressions;
 using System.Reflection;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes;
@@ -17,23 +16,22 @@ public static class Extensions
 
     private static ISwiftlyCore? _core;
     private static Func<nint, string, string>? _kvGetString;
-    private static Func<nint, string, float>? _kvGetFloat;
-    private static bool _kvInitialized;
+    private static Action<nint, string, int, nint>? _kvGetValue;
 
     public static void Setup(ISwiftlyCore core)
     {
         _core = core;
-        _kvInitialized = false;
-        _kvGetString = null;
-        _kvGetFloat = null;
-    }
+        // 生产宿主运行于 SwiftlyS2 1.4.14+/1.5.x（编译期仍锁定 1.4.2-beta.25），NativeCEntityKeyValues 为 internal，通过委托直接绑定 GetValue
+        var nativeType = Type.GetType("SwiftlyS2.Core.Natives.NativeCEntityKeyValues, SwiftlyS2.CS2")
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues 类型。");
 
-    public static void Reset()
-    {
-        _core = null;
-        _kvInitialized = false;
-        _kvGetString = null;
-        _kvGetFloat = null;
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+        _kvGetString = nativeType.GetMethod("GetString", flags, [typeof(nint), typeof(string)])
+            ?.CreateDelegate<Func<nint, string, string>>()
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues.GetString 方法。");
+        _kvGetValue = nativeType.GetMethod("GetValue", flags, [typeof(nint), typeof(string), typeof(int), typeof(nint)])
+            ?.CreateDelegate<Action<nint, string, int, nint>>()
+            ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues.GetValue 方法。");
     }
 
     public static bool TryParseConVarBool(string? raw, out bool value)
@@ -114,10 +112,7 @@ public static class Extensions
 
     public static void Disarm(this CBasePlayerWeapon weapon)
     {
-        if (_core is null)
-            return;
-
-        ref var globals = ref _core.Engine.GlobalVars;
+        ref var globals = ref _core!.Engine.GlobalVars;
         ref var nextPrimaryAttackTick = ref weapon.NextPrimaryAttackTick.Value;
         ref var nextSecondaryAttackTick = ref weapon.NextSecondaryAttackTick.Value;
 
@@ -129,71 +124,16 @@ public static class Extensions
     public static bool IsBot(this CBasePlayerController controller) =>
         (controller.Flags & (uint)Flags_t.FL_FAKECLIENT) != 0;
 
-    public static string NativeCEntityKeyValues__GetString(nint pEntityKv, string key)
-    {
-        EnsureKeyValuesBindings();
-        if (_kvGetString is null || pEntityKv == 0)
-            return string.Empty;
+    public static string NativeCEntityKeyValues__GetString(nint pEntityKv, string key) =>
+        pEntityKv != 0 ? _kvGetString!(pEntityKv, key) ?? string.Empty : string.Empty;
 
-        return _kvGetString(pEntityKv, key) ?? string.Empty;
-    }
-
-    public static float NativeCEntityKeyValues__GetFloat(nint pEntityKv, string key)
+    public static unsafe float NativeCEntityKeyValues__GetFloat(nint pEntityKv, string key)
     {
-        EnsureKeyValuesBindings();
-        if (_kvGetFloat is null || pEntityKv == 0)
+        if (pEntityKv == 0)
             return 0f;
 
-        return _kvGetFloat(pEntityKv, key);
-    }
-
-    private static void EnsureKeyValuesBindings()
-    {
-        if (_kvInitialized)
-            return;
-
-        _kvInitialized = true;
-        var nativeType = Type.GetType("SwiftlyS2.Core.Natives.NativeCEntityKeyValues, SwiftlyS2.CS2");
-        if (nativeType is null)
-            return;
-
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
-        var getStringMethod = nativeType.GetMethod("GetString", flags, [typeof(nint), typeof(string)]);
-        if (getStringMethod is not null)
-            _kvGetString = getStringMethod.CreateDelegate<Func<nint, string, string>>();
-
-        // 1.4.x 提供 GetFloat(nint, string)；1.5.x 提供 GetValue(nint, string, kind, nint)
-        var getFloatMethod = nativeType.GetMethod("GetFloat", flags, [typeof(nint), typeof(string)]);
-        if (getFloatMethod is not null)
-        {
-            _kvGetFloat = getFloatMethod.CreateDelegate<Func<nint, string, float>>();
-            return;
-        }
-
-        var getValueMethod = nativeType.GetMethod("GetValue", flags);
-        if (getValueMethod is not null)
-        {
-            var parameters = getValueMethod.GetParameters();
-            if (parameters.Length == 4)
-            {
-                var pKv = Expression.Parameter(typeof(nint), "pKv");
-                var pKey = Expression.Parameter(typeof(string), "key");
-                var pOut = Expression.Parameter(typeof(nint), "pOut");
-                var kindArg = Expression.Convert(Expression.Constant(KeyValuesFloatKind), parameters[2].ParameterType);
-                var call = Expression.Call(getValueMethod, pKv, pKey, kindArg, pOut);
-                var invoker = Expression.Lambda<Action<nint, string, nint>>(call, pKv, pKey, pOut).Compile();
-
-                _kvGetFloat = (kv, key) =>
-                {
-                    float value = default;
-                    unsafe
-                    {
-                        invoker(kv, key, (nint)(&value));
-                    }
-                    return value;
-                };
-            }
-        }
+        float value = default;
+        _kvGetValue!(pEntityKv, key, KeyValuesFloatKind, (nint)(&value));
+        return value;
     }
 }

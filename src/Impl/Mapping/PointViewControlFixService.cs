@@ -25,20 +25,14 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
     {
         public string Name { get; } = name;
         public List<CHandle<CCSPlayerPawn>> Players { get; } = [];
-        public string? TargetCameraName { get; set; }
         public CHandle<CBaseEntity> TargetCameraHandle { get; set; } = CHandle<CBaseEntity>.Invalid;
     }
 
     private readonly Dictionary<uint, ViewControlState> _repository = [];
     private readonly List<uint> _scratchRemoveKeys = [];
-    private readonly List<CHandle<CCSPlayerPawn>> _scratchRemovePawns = [];
 
     private Guid? _roundPrestartId;
-    private bool _entitySpawnedAttached;
-    private bool _mapUnloadAttached;
-    private bool _acceptInputAttached;
     private bool _worldUpdateAttached;
-    private int _activePlayerCount;
 
     public override string ServiceName => "PointViewControlFix";
     protected override string ConVarName => "sw_pointviewcontrolfix_enable";
@@ -47,74 +41,46 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
 
     protected override void OnEnable()
     {
-        try
-        {
-            if (!_entitySpawnedAttached)
-            {
-                Core.Event.OnEntitySpawned += OnEntitySpawned;
-                _entitySpawnedAttached = true;
-            }
-
-            if (!_mapUnloadAttached)
-            {
-                Core.Event.OnMapUnload += OnMapUnload;
-                _mapUnloadAttached = true;
-            }
-
-            if (!_acceptInputAttached)
-            {
-                Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
-                _acceptInputAttached = true;
-            }
-
-            if (!_roundPrestartId.HasValue)
-                _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
-        }
-        catch
-        {
-            OnDisable();
-            throw;
-        }
+        Core.Event.OnEntitySpawned += OnEntitySpawned;
+        Core.Event.OnMapUnload += OnMapUnload;
+        Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
+        _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
     }
 
     protected override void OnDisable()
     {
         Shutdown();
-
-        if (_entitySpawnedAttached)
-        {
-            Core.Event.OnEntitySpawned -= OnEntitySpawned;
-            _entitySpawnedAttached = false;
-        }
-
-        if (_mapUnloadAttached)
-        {
-            Core.Event.OnMapUnload -= OnMapUnload;
-            _mapUnloadAttached = false;
-        }
-
-        if (_acceptInputAttached)
-        {
-            Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
-            _acceptInputAttached = false;
-        }
+        Core.Event.OnEntitySpawned -= OnEntitySpawned;
+        Core.Event.OnMapUnload -= OnMapUnload;
+        Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
 
         if (_roundPrestartId.HasValue)
         {
-            var id = _roundPrestartId.Value;
+            Core.GameEvent.Unhook(_roundPrestartId.Value);
             _roundPrestartId = null;
-            Core.GameEvent.Unhook(id);
         }
+    }
+
+    private bool HasActivePlayers()
+    {
+        foreach (var vc in _repository.Values)
+        {
+            if (vc.Players.Count > 0)
+                return true;
+        }
+
+        return false;
     }
 
     private void SyncWorldUpdateHook()
     {
-        if (_activePlayerCount > 0 && !_worldUpdateAttached)
+        bool shouldAttach = HasActivePlayers();
+        if (shouldAttach && !_worldUpdateAttached)
         {
             Core.Event.OnWorldUpdate += OnWorldUpdate;
             _worldUpdateAttached = true;
         }
-        else if (_activePlayerCount <= 0 && _worldUpdateAttached)
+        else if (!shouldAttach && _worldUpdateAttached)
         {
             Core.Event.OnWorldUpdate -= OnWorldUpdate;
             _worldUpdateAttached = false;
@@ -224,13 +190,11 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
             }
 
             vc.Players.RemoveAt(index);
-            _activePlayerCount = Math.Max(0, _activePlayerCount - 1);
             UpdatePlayerState(pawn, CHandle<CBaseEntity>.Invalid, false, freezePeriod, ResetFov);
             break;
         }
 
         repoVc.Players.Add(hPawn);
-        _activePlayerCount++;
         SyncWorldUpdateHook();
         return true;
     }
@@ -256,7 +220,6 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
         if (!repoVc.Players.Remove(hPawn))
             return false;
 
-        _activePlayerCount = Math.Max(0, _activePlayerCount - 1);
         SyncWorldUpdateHook();
         return true;
     }
@@ -283,14 +246,12 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
                     continue;
 
                 vc.Players.RemoveAt(index);
-                _activePlayerCount = Math.Max(0, _activePlayerCount - 1);
 
                 if (vk != key)
                     UpdatePlayerState(pawn, CHandle<CBaseEntity>.Invalid, false, freezePeriod, ResetFov);
             }
 
             repoVc.Players.Add(hPawn);
-            _activePlayerCount++;
         }
 
         SyncWorldUpdateHook();
@@ -310,7 +271,7 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
 
     private void OnWorldUpdate()
     {
-        if (_repository.Count == 0 || _activePlayerCount <= 0)
+        if (!HasActivePlayers())
         {
             SyncWorldUpdateHook();
             return;
@@ -352,34 +313,24 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
             uint fov = (spawnFlags & SpawnFlagFov) != 0 ? uint.Clamp((uint)relay.Health, 16, 179) : InvalidFov;
             bool disarm = (spawnFlags & SpawnFlagDisarm) != 0;
 
-            _scratchRemovePawns.Clear();
-            for (int i = 0; i < vc.Players.Count; i++)
+            for (int i = vc.Players.Count - 1; i >= 0; i--)
             {
-                var hPawn = vc.Players[i];
-                var pawn = hPawn.Value;
+                var pawn = vc.Players[i].Value;
                 if (!pawn.Valid())
                 {
-                    _scratchRemovePawns.Add(hPawn);
+                    vc.Players.RemoveAt(i);
                     continue;
                 }
 
                 if (!pawn.IsPlayerAlive())
                 {
                     UpdatePlayerState(pawn, CHandle<CBaseEntity>.Invalid, false, freezePeriod, ResetFov);
-                    _scratchRemovePawns.Add(hPawn);
+                    vc.Players.RemoveAt(i);
                     continue;
                 }
 
                 UpdatePlayerState(pawn, targetHandle, frozen, freezePeriod, fov, disarm);
             }
-
-            for (int i = 0; i < _scratchRemovePawns.Count; i++)
-            {
-                if (vc.Players.Remove(_scratchRemovePawns[i]))
-                    _activePlayerCount = Math.Max(0, _activePlayerCount - 1);
-            }
-
-            _scratchRemovePawns.Clear();
         }
 
         for (int i = 0; i < _scratchRemoveKeys.Count; i++)
@@ -389,45 +340,35 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
         SyncWorldUpdateHook();
     }
 
-    private CHandle<CBaseEntity> ResolveTargetCameraHandle(CLogicRelay relay, ViewControlState vc)
+    private static CHandle<CBaseEntity> ResolveTargetCameraHandle(CLogicRelay relay, ViewControlState vc)
     {
+        if (vc.TargetCameraHandle.IsValid)
+        {
+            var cached = vc.TargetCameraHandle.Value;
+            if (cached is not null && cached.IsValid && cached.Collision is not null)
+                return vc.TargetCameraHandle;
+        }
+
         var targetName = relay.Target;
         if (string.IsNullOrEmpty(targetName))
         {
-            vc.TargetCameraName = null;
             vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
             return CHandle<CBaseEntity>.Invalid;
-        }
-
-        if (vc.TargetCameraHandle.IsValid &&
-            !targetName.Contains('*') &&
-            string.Equals(vc.TargetCameraName, targetName, StringComparison.OrdinalIgnoreCase))
-        {
-            var cached = vc.TargetCameraHandle.Value;
-            if (cached is not null &&
-                cached.IsValid &&
-                cached.Collision is not null &&
-                string.Equals(cached.Entity?.Name, targetName, StringComparison.OrdinalIgnoreCase))
-            {
-                return vc.TargetCameraHandle;
-            }
         }
 
         var target = GameFunctions.UTIL_FindEntityByName(null, targetName);
         if (target is null || !target.IsValid || target.Collision is null || target.Entity is null)
         {
-            vc.TargetCameraName = targetName;
             vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
             return CHandle<CBaseEntity>.Invalid;
         }
 
         var handle = new CHandle<CBaseEntity>(target.Entity.EntityHandle.Raw);
-        vc.TargetCameraName = targetName;
         vc.TargetCameraHandle = handle;
         return handle;
     }
 
-    private void ReleasePlayers(List<CHandle<CCSPlayerPawn>> players, bool freezePeriod)
+    private static void ReleasePlayers(List<CHandle<CCSPlayerPawn>> players, bool freezePeriod)
     {
         if (players.Count == 0)
             return;
@@ -439,7 +380,6 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
                 UpdatePlayerState(pawn, CHandle<CBaseEntity>.Invalid, false, freezePeriod, ResetFov);
         }
 
-        _activePlayerCount = Math.Max(0, _activePlayerCount - players.Count);
         players.Clear();
     }
 
@@ -454,9 +394,7 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
             _repository.Clear();
         }
 
-        _activePlayerCount = 0;
         _scratchRemoveKeys.Clear();
-        _scratchRemovePawns.Clear();
         SyncWorldUpdateHook();
     }
 

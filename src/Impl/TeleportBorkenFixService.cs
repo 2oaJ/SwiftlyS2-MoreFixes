@@ -15,7 +15,6 @@ public unsafe sealed class TeleportBorkenFixService(ISwiftlyCore core, ILogger<T
     private delegate void CBasePlayerPawn__SnapViewAngles_t(nint pPlayerPawn, QAngle* ang);
 
     private readonly ManagedDetour<CCSPlayerPawn_TeleportDelegate> _teleportDetour = new();
-    private CBasePlayerPawn__SnapViewAngles_t? _snapViewAngles;
 
     public override string ServiceName => "TeleportBorkenFix";
     protected override string ConVarName => "sw_teleport_borken_fix_enable";
@@ -30,38 +29,19 @@ public unsafe sealed class TeleportBorkenFixService(ISwiftlyCore core, ILogger<T
             throw new InvalidOperationException("未找到签名 CBasePlayerPawn::SnapViewAngles。");
 
         var snap = Marshal.GetDelegateForFunctionPointer<CBasePlayerPawn__SnapViewAngles_t>(sig);
-        _snapViewAngles = snap;
 
-        try
-        {
-            _teleportDetour.AttachByVTable(Core, "server", "CCSPlayerPawn", "CCSPlayerPawn::Teleport", original =>
-                (pawn, position, angles, velocity) =>
+        _teleportDetour.AttachByVTable(Core, "server", "CCSPlayerPawn", "CCSPlayerPawn::Teleport", original =>
+            (pawn, position, angles, velocity) =>
+            {
+                if (angles != null)
                 {
-                    if (angles != null)
-                    {
-                        snap(pawn, angles);
-                        angles = null;
-                    }
+                    snap(pawn, angles);
+                    angles = null;
+                }
 
-                    original()(pawn, position, angles, velocity);
-                });
-        }
-        catch
-        {
-            _snapViewAngles = null;
-            throw;
-        }
+                original()(pawn, position, angles, velocity);
+            });
     }
 
-    protected override void OnDisable()
-    {
-        try
-        {
-            _teleportDetour.Detach();
-        }
-        finally
-        {
-            _snapViewAngles = null;
-        }
-    }
+    protected override void OnDisable() => _teleportDetour.Detach();
 }

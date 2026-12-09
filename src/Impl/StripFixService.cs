@@ -46,62 +46,49 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
     public void Install()
     {
         if (_installed)
-        {
-            logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
             return;
-        }
 
-        try
-        {
-            _precacheDetour.AttachByVTable(core, "server", "CGamePlayerEquip", "CBaseEntity::Precache", original =>
-                (self, pContext) =>
+        _precacheDetour.AttachByVTable(core, "server", "CGamePlayerEquip", "CBaseEntity::Precache", original =>
+            (self, pContext) =>
+            {
+                if (pContext == null || pContext->m_pKeyValues == 0)
                 {
-                    if (pContext == null || pContext->m_pKeyValues == 0)
-                    {
-                        original()(self, pContext);
-                        return;
-                    }
+                    original()(self, pContext);
+                    return;
+                }
 
-                    if (!TryFilterPrecache(pContext->m_pKeyValues, out var filteredKv))
-                    {
-                        original()(self, pContext);
-                        return;
-                    }
-
-                    using (filteredKv)
-                    {
-                        CEntityPrecacheContext context = *pContext;
-                        context.m_pKeyValues = filteredKv.Address;
-                        original()(self, &context);
-                    }
-                });
-
-            _useDetour.AttachByVTable(core, "server", "CGamePlayerEquip", "CBaseEntity::Use", original =>
-                (self, pInput) =>
+                if (!TryFilterPrecache(pContext->m_pKeyValues, out var filteredKv))
                 {
-                    if (self != 0 && pInput != null && pInput->pActivator != 0)
-                    {
-                        var equipEntity = core.Memory.ToSchemaClass<CGamePlayerEquip>(self);
-                        if (equipEntity is not null && equipEntity.IsValid)
-                            HandleUse(equipEntity, pInput->pActivator);
-                    }
+                    original()(self, pContext);
+                    return;
+                }
 
-                    original()(self, pInput);
-                });
+                using (filteredKv)
+                {
+                    CEntityPrecacheContext context = *pContext;
+                    context.m_pKeyValues = filteredKv.Address;
+                    original()(self, &context);
+                }
+            });
 
-            core.Event.OnMapLoad += OnMapLoad;
-            core.Event.OnMapUnload += OnMapUnload;
-            core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
-            _installed = true;
+        _useDetour.AttachByVTable(core, "server", "CGamePlayerEquip", "CBaseEntity::Use", original =>
+            (self, pInput) =>
+            {
+                if (self != 0 && pInput != null && pInput->pActivator != 0)
+                {
+                    var equipEntity = core.Memory.ToSchemaClass<CGamePlayerEquip>(self);
+                    if (equipEntity is not null && equipEntity.IsValid)
+                        HandleUse(equipEntity, pInput->pActivator);
+                }
 
-            logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-            Uninstall();
-            throw;
-        }
+                original()(self, pInput);
+            });
+
+        core.Event.OnMapUnload += OnMapUnload;
+        core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInput;
+        _installed = true;
+
+        logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
     }
 
     public void Uninstall()
@@ -109,15 +96,10 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
         var wasInstalled = _installed;
         _installed = false;
 
-        try { _precacheDetour.Detach(); }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} Precache hook 失败。", ServiceName); }
-
-        try { _useDetour.Detach(); }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} Use hook 失败。", ServiceName); }
-
-        try { core.Event.OnMapLoad -= OnMapLoad; } catch { }
-        try { core.Event.OnMapUnload -= OnMapUnload; } catch { }
-        try { core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput; } catch { }
+        _precacheDetour.Detach();
+        _useDetour.Detach();
+        core.Event.OnMapUnload -= OnMapUnload;
+        core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
 
         _playerEquipDict.Clear();
         _removeWeaponsScratch.Clear();
@@ -126,8 +108,6 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
         if (wasInstalled)
             logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
     }
-
-    private void OnMapLoad(IOnMapLoadEvent @event) => _playerEquipDict.Clear();
 
     private void OnMapUnload(IOnMapUnloadEvent @event) => _playerEquipDict.Clear();
 

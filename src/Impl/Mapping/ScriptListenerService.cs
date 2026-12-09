@@ -18,23 +18,11 @@ public sealed class ScriptListenerService(ISwiftlyCore core, ILogger<ScriptListe
     public void Install()
     {
         if (_installed)
-        {
-            logger.LogWarning("{ServiceName} 已安装，跳过重复安装。", ServiceName);
             return;
-        }
 
-        try
-        {
-            core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
-            _installed = true;
-            logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "安装 {ServiceName} 失败。", ServiceName);
-            Uninstall();
-            throw;
-        }
+        core.Event.OnClientSteamAuthorize += OnClientSteamAuthorize;
+        _installed = true;
+        logger.LogInformation("{ServiceName} 安装完成。", ServiceName);
     }
 
     public void Uninstall()
@@ -42,8 +30,7 @@ public sealed class ScriptListenerService(ISwiftlyCore core, ILogger<ScriptListe
         var wasInstalled = _installed;
         _installed = false;
 
-        try { core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize; }
-        catch (Exception ex) { logger.LogError(ex, "卸载 {ServiceName} 失败。", ServiceName); }
+        core.Event.OnClientSteamAuthorize -= OnClientSteamAuthorize;
 
         if (wasInstalled)
             logger.LogInformation("{ServiceName} 已卸载。", ServiceName);

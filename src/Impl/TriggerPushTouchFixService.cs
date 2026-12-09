@@ -19,7 +19,6 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
     private const int SolidFlagNotSolid = 0x0004;
 
     private readonly ManagedDetour<TriggerPushTouchDelegate> _touchDetour = new();
-    private IUnmanagedFunction<PassesTriggerFiltersDelegate>? _passesTriggerFilters;
 
     public override string ServiceName => "TriggerPushTouchFix";
     protected override string ConVarName => "cs2f_use_old_push";
@@ -42,48 +41,30 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
         if (!vtable.HasValue || vtable.Value == 0 || offset < 0)
             throw new InvalidOperationException("无法解析 CBaseTrigger::PassesTriggerFilters。");
 
-        _passesTriggerFilters = Core.Memory.GetUnmanagedFunctionByVTable<PassesTriggerFiltersDelegate>(vtable.Value, offset)
+        var passesTriggerFilters = Core.Memory.GetUnmanagedFunctionByVTable<PassesTriggerFiltersDelegate>(vtable.Value, offset)
             ?? throw new InvalidOperationException("无法创建 CBaseTrigger::PassesTriggerFilters 调用句柄。");
 
-        try
+        _touchDetour.AttachBySignature(Core, "TriggerPush_Touch", next => (push, other) =>
         {
-            _touchDetour.AttachBySignature(Core, "TriggerPush_Touch", next => (push, other) =>
+            if (push == 0 || other == 0)
             {
-                if (push == 0 || other == 0)
-                {
-                    next()(push, other);
-                    return;
-                }
+                next()(push, other);
+                return;
+            }
 
-                var pushEntity = Core.Memory.ToSchemaClass<CTriggerPush>(push);
-                var otherEntity = Core.Memory.ToSchemaClass<CBaseEntity>(other);
-                if (pushEntity is null || !pushEntity.IsValid || otherEntity is null || !otherEntity.IsValid)
-                {
-                    next()(push, other);
-                    return;
-                }
+            var pushEntity = Core.Memory.ToSchemaClass<CTriggerPush>(push);
+            var otherEntity = Core.Memory.ToSchemaClass<CBaseEntity>(other);
+            if (pushEntity is null || !pushEntity.IsValid || otherEntity is null || !otherEntity.IsValid)
+            {
+                next()(push, other);
+                return;
+            }
 
-                ProcessTriggerPushTouch(pushEntity, otherEntity, next);
-            });
-        }
-        catch
-        {
-            _passesTriggerFilters = null;
-            throw;
-        }
+            ProcessTriggerPushTouch(pushEntity, otherEntity, passesTriggerFilters, next);
+        });
     }
 
-    protected override void OnDisable()
-    {
-        try
-        {
-            _touchDetour.Detach();
-        }
-        finally
-        {
-            _passesTriggerFilters = null;
-        }
-    }
+    protected override void OnDisable() => _touchDetour.Detach();
 
     private void OnMapUnload(IOnMapUnloadEvent @event)
     {
@@ -93,7 +74,11 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
         SetEnabledState(false);
     }
 
-    private void ProcessTriggerPushTouch(CTriggerPush push, CBaseEntity other, Func<TriggerPushTouchDelegate> next)
+    private static void ProcessTriggerPushTouch(
+        CTriggerPush push,
+        CBaseEntity other,
+        IUnmanagedFunction<PassesTriggerFiltersDelegate> passesTriggerFilters,
+        Func<TriggerPushTouchDelegate> next)
     {
         bool isPushOnce = (push.Spawnflags & 0x80) != 0;
         if (isPushOnce || push.TriggerOnStartTouch)
@@ -116,7 +101,7 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
         if (collision is null || collision.SolidType == SolidType_t.SOLID_NONE || (collision.SolidFlags & SolidFlagNotSolid) != 0)
             return;
 
-        if (_passesTriggerFilters is null || !_passesTriggerFilters.Call(push.Address, other.Address))
+        if (!passesTriggerFilters.Call(push.Address, other.Address))
             return;
 
         var otherNode = other.CBodyComponent?.SceneNode;

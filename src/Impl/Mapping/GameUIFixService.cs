@@ -37,16 +37,13 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
         public required int PlayerId { get; init; }
         public required ulong ButtonSnapshot { get; set; }
         public required bool FreezeApplied { get; init; }
-        public int DeactivatePendingPolls { get; set; }
+        public bool PendingDeactivate { get; set; }
     }
 
     private readonly Dictionary<uint, GameUIRuntimeState> _trackedGameUis = [];
     private readonly List<uint> _scratchKeys = [];
 
     private Guid? _roundPrestartId;
-    private bool _mapUnloadAttached;
-    private bool _disconnectedAttached;
-    private bool _acceptInputAttached;
     private bool _worldUpdateAttached;
     private int _worldUpdateCounter;
 
@@ -56,64 +53,23 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
 
     protected override void OnEnable()
     {
-        try
-        {
-            if (!_mapUnloadAttached)
-            {
-                Core.Event.OnMapUnload += OnMapUnload;
-                _mapUnloadAttached = true;
-            }
-
-            if (!_disconnectedAttached)
-            {
-                Core.Event.OnClientDisconnected += OnClientDisconnected;
-                _disconnectedAttached = true;
-            }
-
-            if (!_acceptInputAttached)
-            {
-                Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
-                _acceptInputAttached = true;
-            }
-
-            if (!_roundPrestartId.HasValue)
-                _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
-        }
-        catch
-        {
-            OnDisable();
-            throw;
-        }
+        Core.Event.OnMapUnload += OnMapUnload;
+        Core.Event.OnClientDisconnected += OnClientDisconnected;
+        Core.GameHooks.Entities.AcceptInput.Pre += OnEntityIdentityAcceptInputHook;
+        _roundPrestartId = Core.GameEvent.HookPost<EventRoundPrestart>(OnRoundPrestartPost);
     }
 
     protected override void OnDisable()
     {
-        DetachWorldUpdate();
         ClearAllTrackedStates();
-
-        if (_mapUnloadAttached)
-        {
-            Core.Event.OnMapUnload -= OnMapUnload;
-            _mapUnloadAttached = false;
-        }
-
-        if (_disconnectedAttached)
-        {
-            Core.Event.OnClientDisconnected -= OnClientDisconnected;
-            _disconnectedAttached = false;
-        }
-
-        if (_acceptInputAttached)
-        {
-            Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInputHook;
-            _acceptInputAttached = false;
-        }
+        Core.Event.OnMapUnload -= OnMapUnload;
+        Core.Event.OnClientDisconnected -= OnClientDisconnected;
+        Core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInputHook;
 
         if (_roundPrestartId.HasValue)
         {
-            var id = _roundPrestartId.Value;
+            Core.GameEvent.Unhook(_roundPrestartId.Value);
             _roundPrestartId = null;
-            Core.GameEvent.Unhook(id);
         }
     }
 
@@ -194,7 +150,7 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
     }
 
     private void OnClientDisconnected(IOnClientDisconnectedEvent @event) =>
-        ClearTrackedStatesByPlayerId(@event.PlayerId);
+        ReleaseTrackedStatesForPlayer(@event.PlayerId, sendPlayerOff: false);
 
     private bool TryHandleActivate(CEntityInstance entityInstance, CEntityInstance? activator)
     {
@@ -220,7 +176,7 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
 
         var entityKey = entityHandle.Raw;
         ReleaseTrackedState(entityKey, sendPlayerOff: true, entityOverride: baseEntity);
-        ReleaseTrackedStatesForPlayer(playerId, exceptEntityKey: entityKey);
+        ReleaseTrackedStatesForPlayer(playerId, sendPlayerOff: true, exceptEntityKey: entityKey);
 
         bool shouldFreeze = (baseEntity.Spawnflags & SpawnFlagFreezePlayer) != 0;
         if (shouldFreeze)
@@ -271,13 +227,8 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
                 continue;
             }
 
-            if (state.DeactivatePendingPolls > 0)
-            {
-                // 若延迟 Deactivate 未被消费，超过 2 次轮询后兜底释放，避免永久卡死
-                if (++state.DeactivatePendingPolls > 2)
-                    _scratchKeys.Add(entityKey);
+            if (state.PendingDeactivate)
                 continue;
-            }
 
             var pawn = state.PawnHandle.Value;
             if (!pawn.Valid())
@@ -311,10 +262,7 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
 
     private void QueueDeactivate(GameUIRuntimeState state, CHandle<CBaseEntity> activatorHandle)
     {
-        if (state.DeactivatePendingPolls > 0)
-            return;
-
-        state.DeactivatePendingPolls = 1;
+        state.PendingDeactivate = true;
         QueueEntityInput(state.EntityHandle, "Deactivate", activatorHandle);
     }
 
@@ -407,25 +355,7 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
         pawn.FlagsUpdated();
     }
 
-    private void ClearTrackedStatesByPlayerId(int playerId)
-    {
-        if (_trackedGameUis.Count == 0)
-            return;
-
-        _scratchKeys.Clear();
-        foreach (var (key, state) in _trackedGameUis)
-        {
-            if (state.PlayerId == playerId)
-                _scratchKeys.Add(key);
-        }
-
-        for (int i = 0; i < _scratchKeys.Count; i++)
-            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff: false);
-
-        _scratchKeys.Clear();
-    }
-
-    private void ReleaseTrackedStatesForPlayer(int playerId, uint exceptEntityKey)
+    private void ReleaseTrackedStatesForPlayer(int playerId, bool sendPlayerOff, uint? exceptEntityKey = null)
     {
         if (_trackedGameUis.Count == 0)
             return;
@@ -438,7 +368,7 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
         }
 
         for (int i = 0; i < _scratchKeys.Count; i++)
-            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff: true);
+            ReleaseTrackedState(_scratchKeys[i], sendPlayerOff);
 
         _scratchKeys.Clear();
     }
@@ -497,22 +427,15 @@ public sealed class GameUIFixService(ISwiftlyCore core, ILogger<GameUIFixService
             if (!Installed || !Enabled)
                 return;
 
-            try
-            {
-                var entity = entityHandle.Value;
-                if (entity is null || !entity.IsValid)
-                    return;
+            var entity = entityHandle.Value;
+            if (entity is null || !entity.IsValid)
+                return;
 
-                var activator = activatorHandle.IsValid ? activatorHandle.Value : null;
-                if (activator is not null && !activator.IsValid)
-                    activator = null;
+            var activator = activatorHandle.IsValid ? activatorHandle.Value : null;
+            if (activator is not null && !activator.IsValid)
+                activator = null;
 
-                entity.AcceptInput(inputName, value, activator, entity, 0);
-            }
-            catch (Exception ex)
-            {
-                Logger.LogDebug(ex, "{ServiceName} 延迟执行实体输入 {InputName} 失败。", ServiceName, inputName);
-            }
+            entity.AcceptInput(inputName, value, activator, entity, 0);
         });
     }
 }
