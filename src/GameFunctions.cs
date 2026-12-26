@@ -33,13 +33,20 @@ public static partial class GameFunctions
     public static CBaseEntity? UTIL_FindEntityByName(CEntityInstance? startEntity, string szName, CEntityInstance? searchingEntity = null, CEntityInstance? activator = null, CEntityInstance? caller = null, nint pFilter = 0)
     {
         var pszName = Marshal.StringToHGlobalAnsi(szName);
-        var res = _fnCGameEntitySystem__FindEntityByName!(_pEntitySystem, startEntity?.Address ?? 0, pszName, searchingEntity?.Address ?? 0, activator?.Address ?? 0, caller?.Address ?? 0, pFilter);
-        if (res != 0)
+        try
         {
-            return _core!.EntitySystem.GetEntityByAddress(res)!.As<CBaseEntity>();
-        }
+            var res = _fnCGameEntitySystem__FindEntityByName!(_pEntitySystem, startEntity?.Address ?? 0, pszName, searchingEntity?.Address ?? 0, activator?.Address ?? 0, caller?.Address ?? 0, pFilter);
+            if (res != 0)
+            {
+                return _core!.EntitySystem.GetEntityByAddress(res)?.As<CBaseEntity>();
+            }
 
-        return null;
+            return null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pszName);
+        }
     }
 
     public static void SetGroundEntity(this CBaseEntity ent, CBaseEntity? target)

@@ -2,6 +2,7 @@
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes;
@@ -118,12 +119,26 @@ public static class Extensions
 
     public static void Disarm(this CBasePlayerWeapon weapon)
     {
-        ref var globals = ref _core!.Engine.GlobalVars;
+        if (_core is null)
+        {
+            return;
+        }
+
+        int tickCount;
+        try
+        {
+            tickCount = _core.Engine.GlobalVars.TickCount;
+        }
+        catch
+        {
+            return;
+        }
+
         ref var nextPrimaryAttackTick = ref weapon.NextPrimaryAttackTick.Value;
         ref var nextSecondaryAttackTick = ref weapon.NextSecondaryAttackTick.Value;
 
-        nextPrimaryAttackTick = int.Max(nextPrimaryAttackTick, globals.TickCount + 24);
-        nextSecondaryAttackTick = int.Max(nextSecondaryAttackTick, globals.TickCount + 24);
+        nextPrimaryAttackTick = int.Max(nextPrimaryAttackTick, tickCount + 24);
+        nextSecondaryAttackTick = int.Max(nextSecondaryAttackTick, tickCount + 24);
     }
 
     public static bool IsBot(this CBasePlayerController controller)
@@ -146,5 +161,48 @@ public static class Extensions
         }
 
         return value;
+    }
+
+    /// <summary>
+    /// 安全解析 ConVar 布尔字符串值：支持 "1"、"0"、"true"、"false"（忽略前后空白与大小写），永不抛异常。
+    /// </summary>
+    public static bool TryParseConVarBool(string? rawValue, out bool value)
+    {
+        value = false;
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return false;
+        }
+
+        var trimmed = rawValue.AsSpan().Trim();
+        if (trimmed.Equals("1", StringComparison.Ordinal) ||
+            trimmed.Equals("true", StringComparison.OrdinalIgnoreCase))
+        {
+            value = true;
+            return true;
+        }
+
+        if (trimmed.Equals("0", StringComparison.Ordinal) ||
+            trimmed.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            value = false;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 安全解析 ConVar 整数字符串值（忽略前后空白），永不抛异常。
+    /// </summary>
+    public static bool TryParseConVarInt(string? rawValue, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return false;
+        }
+
+        return int.TryParse(rawValue.AsSpan().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
     }
 }

@@ -4,7 +4,9 @@ using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.GameHooks;
 using SwiftlyS2.Shared.Misc;
+using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
@@ -70,14 +72,9 @@ public class MathCounterFixService : IMathCounterFixService
             return;
         }
 
-        bool newValue;
-        try
+        if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
         {
-            newValue = bool.Parse(@event.NewValue);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
+            _logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
             return;
         }
 
@@ -97,20 +94,26 @@ public class MathCounterFixService : IMathCounterFixService
             return;
         }
 
-        if (ctx.Params.EntityInstance is CLogicCase logic_case)
-        {
-            HandleLogicCase(logic_case, ref ctx);
-        }
-    }
-
-    private void HandleLogicCase(CLogicCase logic_case, ref AcceptInputEntityPreContext ctx)
-    {
-        if (!ctx.Params.VariantValue.TryGetFloat(out var fVal))
+        // 仅处理 logic_case 的 InValue 输入，避免误拦截其他输入
+        if (!string.Equals(ctx.Params.InputName, "InValue", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        var cases = logic_case.Case;
+        if (ctx.Params.EntityInstance is CLogicCase logicCase)
+        {
+            HandleLogicCase(logicCase, ref ctx);
+        }
+    }
+
+    private void HandleLogicCase(CLogicCase logicCase, ref AcceptInputEntityPreContext ctx)
+    {
+        if (!TryExtractWholeFloatValue(ref ctx.Params, out var intValue))
+        {
+            return;
+        }
+
+        var cases = logicCase.Case;
         if (cases == null)
         {
             return;
@@ -118,10 +121,7 @@ public class MathCounterFixService : IMathCounterFixService
 
         for (int i = 0; i < cases.ElementCount; i++)
         {
-            // this is broken, crashing
-            // caseVal = cases[i];
-
-            // hackfix
+            // SDK 索引器访问 CUtlSymbolLarge/string 数组存在崩溃问题，保留直接读取指针的绕过方式
             var pszCase = Marshal.ReadIntPtr(cases.Address + i * 8);
             if (pszCase == 0)
             {
@@ -134,12 +134,115 @@ public class MathCounterFixService : IMathCounterFixService
                 continue;
             }
 
-            if (int.TryParse(sCase, out var val) && val == (int)fVal)
+            if (int.TryParse(sCase, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var caseVal) && caseVal == intValue)
             {
                 ctx.SetHookResult(HookResult.Stop);
-                logic_case.AcceptInput(ctx.Params.InputName, val);
+                logicCase.AcceptInput(ctx.Params.InputName, intValue, ctx.Params.Activator, ctx.Params.Caller, ctx.Params.OutputId);
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// 安全读取 <see cref="AcceptInputEntityParams.VariantValue"/> 中的整值浮点；
+    /// 当无参输入底层 <c>_variant</c> 为空指针时静默返回 <c>false</c>，避免抛出 <see cref="InvalidOperationException"/>。
+    /// </summary>
+    private static bool TryExtractWholeFloatValue(ref AcceptInputEntityParams hookParams, out int intValue)
+    {
+        try
+        {
+            return TryExtractWholeFloatValue(in hookParams.VariantValue, out intValue);
+        }
+        catch (InvalidOperationException)
+        {
+            intValue = 0;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 仅当入参为整值浮点字符串（例如 "1.0"、"-2.00"）或整值浮点数值（例如 1.0f）时提取精确整数；
+    /// 绝不静默截断非整数浮点（例如 "1.5" 或 1.5f）。
+    /// </summary>
+    private static bool TryExtractWholeFloatValue(in CVariant<CVariantDefaultAllocator> variant, out int intValue)
+    {
+        intValue = 0;
+
+        if (variant.TryGetString(out var strVal))
+        {
+            return TryParseWholeFloatString(strVal, out intValue);
+        }
+
+        if (variant.TryGetFloat(out var fVal))
+        {
+            if (!float.IsFinite(fVal) || fVal < int.MinValue || fVal > int.MaxValue)
+            {
+                return false;
+            }
+
+            if (MathF.Truncate(fVal) != fVal)
+            {
+                return false;
+            }
+
+            intValue = (int)fVal;
+            return true;
+        }
+
+        if (variant.TryGetDouble(out var dVal))
+        {
+            if (!double.IsFinite(dVal) || dVal < int.MinValue || dVal > int.MaxValue)
+            {
+                return false;
+            }
+
+            if (Math.Truncate(dVal) != dVal)
+            {
+                return false;
+            }
+
+            intValue = (int)dVal;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 解析带小数点的整值浮点字符串（如 "1.0"、"-0.00"），要求小数部分全为 '0'。
+    /// 纯整数字符串（不含小数点）返回 false，交由引擎原生逻辑处理。
+    /// </summary>
+    internal static bool TryParseWholeFloatString(string? raw, out int intValue)
+    {
+        intValue = 0;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var span = raw.AsSpan().Trim();
+        var dotIndex = span.IndexOf('.');
+        if (dotIndex < 0)
+        {
+            return false;
+        }
+
+        var intPart = span[..dotIndex];
+        var fracPart = span[(dotIndex + 1)..];
+        if (intPart.IsEmpty || fracPart.IsEmpty)
+        {
+            return false;
+        }
+
+        // 小数部分必须全部为 '0'，避免静默截断 "1.5" 等非整数
+        for (int i = 0; i < fracPart.Length; i++)
+        {
+            if (fracPart[i] != '0')
+            {
+                return false;
+            }
+        }
+
+        return int.TryParse(intPart, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out intValue);
     }
 }

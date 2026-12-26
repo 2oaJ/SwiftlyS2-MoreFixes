@@ -132,7 +132,12 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
 
             if (_disableMovementConVar != null && convarName == _disableMovementConVar.Name)
             {
-                var newValue = bool.Parse(@event.NewValue);
+                if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
+                {
+                    logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值 ({ConVar}): {Value}", ServiceName, convarName, @event.NewValue);
+                    return;
+                }
+
                 if (_disableMovement != newValue)
                 {
                     _disableMovement = newValue;
@@ -141,13 +146,23 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
             }
             else if (_disableShootingConVar != null && convarName == _disableShootingConVar.Name)
             {
-                var newValue = bool.Parse(@event.NewValue);
+                if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
+                {
+                    logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值 ({ConVar}): {Value}", ServiceName, convarName, @event.NewValue);
+                    return;
+                }
+
                 if (_disableShooting != newValue)
                 {
                     _disableShooting = newValue;
                     logger.LogInformation($"{ServiceName}: Subtick shooting disable changed to {newValue}");
                 }
             }
+            else
+            {
+                return;
+            }
+
             // 任一 convar 开启才保持 hook 挂载，全关则摘除
             if (_disableMovement || _disableShooting)
             {

@@ -48,6 +48,12 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
             AddFixService<IBeamFixService, BeamFixService>(services, fixServiceFactories);
             AddFixService<IMathCounterFixService, MathCounterFixService>(services, fixServiceFactories);
             AddFixService<IScriptListenerService, ScriptListenerService>(services, fixServiceFactories);
+            AddFixService<IDamageFixService, DamageFixService>(services, fixServiceFactories);
+            AddFixService<ISocialMuteClearFixService, SocialMuteClearFixService>(services, fixServiceFactories);
+            AddFixService<IMapMigrationsFixService, MapMigrationsFixService>(services, fixServiceFactories);
+            AddFixService<INoBlockFixService, NoBlockFixService>(services, fixServiceFactories);
+            AddFixService<ICustomIOFixService, CustomIOFixService>(services, fixServiceFactories);
+            AddFixService<IUseOpensBuyMenuFixService, UseOpensBuyMenuFixService>(services, fixServiceFactories);
 
             var serviceProvider = services.BuildServiceProvider();
 

@@ -52,7 +52,8 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                 _hook = function;
                 _useOldPush = _cvarUseOldPush.Value;
 
-                core.Event.OnMapUnload += OnMapUnload;
+                CachePassesTriggerFiltersFunction();
+
                 core.Event.OnConVarValueChanged += OnConVarValueChanged;
 
                 _logger.LogInformation($"{ServiceName} installed successfully");
@@ -72,7 +73,10 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                 _logger.LogInformation($"{ServiceName} uninstalled");
             }
 
-            core.Event.OnMapUnload -= OnMapUnload;
+            _hookId = null;
+            _hook = null;
+            _passesTriggerFiltersObject = null;
+
             core.Event.OnConVarValueChanged -= OnConVarValueChanged;
         }
 
@@ -150,30 +154,48 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
             pOther.FlagsUpdated();
         }
 
-        public bool PassesTriggerFilters(CBaseTrigger trigger, CBaseEntity entity)
+        private void CachePassesTriggerFiltersFunction()
         {
             var vtable = core.Memory.GetVTableAddress("server", "CBaseTrigger");
             if (vtable is null)
-                return false;
+            {
+                _logger.LogWarning("{ServiceName} 未找到 CBaseTrigger vtable，PassesTriggerFilters 将返回 false。", ServiceName);
+                _passesTriggerFiltersObject = null;
+                return;
+            }
+
+            var offset = core.GameData.GetOffset("CBaseTrigger::PassesTriggerFilters");
+            if (offset < 0)
+            {
+                _logger.LogWarning("{ServiceName} 未找到 CBaseTrigger::PassesTriggerFilters 偏移，PassesTriggerFilters 将返回 false。", ServiceName);
+                _passesTriggerFiltersObject = null;
+                return;
+            }
 
             _passesTriggerFiltersObject = core.Memory.GetUnmanagedFunctionByVTable<PassesTriggerFiltersDelegate>(
                 vtable.Value,
-                core.GameData.GetOffset("CBaseTrigger::PassesTriggerFilters"));
-
-            return _passesTriggerFiltersObject?.Call(trigger.Address, entity.Address) ?? false;
+                offset);
         }
 
-        private void OnMapUnload(IOnMapUnloadEvent @event)
+        public bool PassesTriggerFilters(CBaseTrigger trigger, CBaseEntity entity)
         {
-            _cvarUseOldPush.Value = _cvarUseOldPush.DefaultValue;
+            return _passesTriggerFiltersObject?.Call(trigger.Address, entity.Address) ?? false;
         }
 
         private void OnConVarValueChanged(IOnConVarValueChanged @event)
         {
-            if (@event.ConVarName == "cs2f_use_old_push")
+            if (@event.ConVarName != "cs2f_use_old_push")
             {
-                _useOldPush = bool.Parse(@event.NewValue);
+                return;
             }
+
+            if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
+            {
+                _logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
+                return;
+            }
+
+            _useOldPush = newValue;
         }
 
         private static void VectorRotate(in Vector inVec, in matrix3x4_t matrix, out Vector outVec)

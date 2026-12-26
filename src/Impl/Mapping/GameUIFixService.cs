@@ -115,14 +115,9 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl.Mapping
                 return;
             }
 
-            bool newValue;
-            try
+            if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
             {
-                newValue = bool.Parse(@event.NewValue);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
+                logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
                 return;
             }
 

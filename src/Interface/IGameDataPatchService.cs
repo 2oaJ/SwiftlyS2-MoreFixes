@@ -125,21 +125,13 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Interface
                 return;
             }
 
-            bool newValue;
-            if (!bool.TryParse(@event.NewValue, out newValue))
+            if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
             {
-                if (int.TryParse(@event.NewValue, out var numericValue))
-                {
-                    newValue = numericValue != 0;
-                }
-                else
-                {
-                    Logger.LogWarning(
-                        "{ServiceName} 收到无法解析的 ConVar 值: {Value}",
-                        ServiceName,
-                        @event.NewValue);
-                    return;
-                }
+                Logger.LogWarning(
+                    "{ServiceName} 收到无法解析的 ConVar 值: {Value}",
+                    ServiceName,
+                    @event.NewValue);
+                return;
             }
 
             if (Enabled == newValue)

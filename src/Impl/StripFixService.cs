@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.EntitySystem;
 using SwiftlyS2.Shared.Events;
@@ -236,7 +236,7 @@ public class StripFixService : IStripFixService
         }
         else if (string.Equals(inputName, "TriggerForActivatedPlayer", StringComparison.OrdinalIgnoreCase))
         {
-            if (!CGamePlayerEquip_OnInputTriggerForActivatedPlayer(game_player_equip, ctx.Params.Activator?.Address, ctx.Params.VariantValue))
+            if (!CGamePlayerEquip_OnInputTriggerForActivatedPlayer(game_player_equip, ctx.Params.Activator?.Address, ref ctx.Params))
             {
                 ctx.SetHookResult(HookResult.Stop);
             }
@@ -272,7 +272,7 @@ public class StripFixService : IStripFixService
         }
     }
 
-    private bool CGamePlayerEquip_OnInputTriggerForActivatedPlayer(CGamePlayerEquip entity, nint? pActivator, in CVariant<CVariantDefaultAllocator> value)
+    private bool CGamePlayerEquip_OnInputTriggerForActivatedPlayer(CGamePlayerEquip entity, nint? pActivator, ref AcceptInputEntityParams hookParams)
     {
         if (!pActivator.HasValue)
         {
@@ -280,7 +280,12 @@ public class StripFixService : IStripFixService
         }
 
         var caller = _core.EntitySystem.GetEntityByAddress(pActivator.Value);
-        if (caller is not CCSPlayerPawn pawn)
+        var pawn = caller as CCSPlayerPawn;
+        if (pawn is null && caller is CCSPlayerController ctrl && ctrl.IsValid)
+        {
+            pawn = ctrl.PlayerPawn.Value;
+        }
+        if (pawn is null || !pawn.IsValid)
         {
             return true;
         }
@@ -301,13 +306,32 @@ public class StripFixService : IStripFixService
             return true;
         }
 
-        if (value.TryGetString(out var weaponName) && !string.IsNullOrEmpty(weaponName) && weaponName != "(null)")
+        if (TryReadVariantString(ref hookParams, out var weaponName) && !string.IsNullOrEmpty(weaponName) && weaponName != "(null)")
         {
             itemServices.GiveItem(weaponName);
             return false;
         }
 
         return true;
+    }
+
+    private static bool TryReadVariantString(ref AcceptInputEntityParams hookParams, out string? value)
+    {
+        try
+        {
+            ref var variant = ref hookParams.VariantValue;
+            if (variant.TryGetString(out value))
+            {
+                return true;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // 无参 TriggerForActivatedPlayer 底层 _variant 为空指针，访问 VariantValue 会抛 InvalidOperationException，静默视为无覆盖武器名
+        }
+
+        value = null;
+        return false;
     }
 
     public bool StripPlayerSameWeapons(CCSPlayerPawn pawn, CGamePlayerEquip equipEntity)

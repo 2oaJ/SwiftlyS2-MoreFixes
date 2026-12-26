@@ -65,7 +65,14 @@ public class PointViewControlFixService : IPointViewControlFixService
 
             _core.GameHooks.Entities.AcceptInput.Pre -= OnEntityIdentityAcceptInput;
 
-            _core.GameEvent.Unhook(_eventRoundPrestart);
+            if (_eventRoundPrestart != Guid.Empty)
+            {
+                _core.GameEvent.Unhook(_eventRoundPrestart);
+                _eventRoundPrestart = Guid.Empty;
+            }
+
+            // 卸载时恢复所有被控玩家并清空静态仓储，避免跨重载残留句柄
+            CPointViewControlHandler.Shutdown();
 
             _logger.LogInformation("{ServiceName} 已卸载。", ServiceName);
         }
@@ -82,14 +89,9 @@ public class PointViewControlFixService : IPointViewControlFixService
             return;
         }
 
-        bool newValue;
-        try
+        if (!Extensions.TryParseConVarBool(@event.NewValue, out var newValue))
         {
-            newValue = bool.Parse(@event.NewValue);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
+            _logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
             return;
         }
 
@@ -99,6 +101,12 @@ public class PointViewControlFixService : IPointViewControlFixService
         }
 
         _enabled = newValue;
+        if (!_enabled)
+        {
+            // 关闭开关时立即释放已受控玩家视角与冻结状态
+            CPointViewControlHandler.Shutdown();
+        }
+
         _logger.LogInformation("{ServiceName} 开关切换为 {Enabled}", ServiceName, _enabled);
     }
 
@@ -153,6 +161,11 @@ public class PointViewControlFixService : IPointViewControlFixService
 
     private void OnWorldUpdate()
     {
+        if (!_enabled)
+        {
+            return;
+        }
+
         // TODO: move to ServerPreEntityThink
         CPointViewControlHandler.RunThink();
     }

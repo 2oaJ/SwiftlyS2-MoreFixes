@@ -1,8 +1,10 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Memory;
 using SwiftlyS2.Shared.Misc;
+using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Collections.Concurrent;
 using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
@@ -12,8 +14,8 @@ using static ZombiEden.CS2.SwiftlyS2.Fixes.Sdk.GameTypes;
 namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
 {
     /// <summary>
-    /// ���������޸�
-    /// �ο� CS2Fixes: CTriggerGravityHandler
+    /// 重力触发修复
+    /// 参考 CS2Fixes: CTriggerGravityHandler
     /// </summary>
     public class GravityTouchFixService(
         ISwiftlyCore core,
@@ -24,11 +26,15 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         private delegate void CTriggerGravity_EndTouchDelegate(nint pEntity, nint pOther);
         private delegate void CBaseEntity_SetGravityScaleDelegate(nint pEntity, float flGravityScale);
 
+        private const string EnableConVarName = "sw_gravity_touch_fix_enable";
         private const uint ENTITY_MURMURHASH_SEED = 0x97984357;
         private const uint ENTITY_UNIQUE_INVALID = ~0u;
         private const float DEFAULT_GRAVITY_SCALE = 1.0f;
 
         public string ServiceName => "GravityTouchFix";
+
+        private IConVar<bool>? _enableConVar;
+        private bool _enabled = true;
 
         private Guid? _gravityTouchHookId;
         private Guid? _precacheHookId;
@@ -39,8 +45,11 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         private IUnmanagedFunction<CTriggerGravity_EndTouchDelegate>? _endTouchHook;
         private IUnmanagedFunction<CBaseEntity_SetGravityScaleDelegate>? _setGravityScaleFunc;
 
-        // �洢ʵ�� Hash -> ����ֵӳ�䣨��Ӧ C++ �� s_gravityMap��
+        // 存储实体 Hash -> 重力值映射（对应 C++ 的 s_gravityMap）
         private readonly ConcurrentDictionary<uint, float> _gravityMap = new();
+
+        // 记录玩家当前处于的重叠重力区栈，避免离开单个区域时误重置仍在接触的其他重力区
+        private readonly Dictionary<uint, List<(uint TriggerHandle, float Gravity)>> _playerGravityStacks = new();
 
         #region Install/Uninstall
 
@@ -48,14 +57,23 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         {
             try
             {
+                _enableConVar = core.ConVar.CreateOrFind(
+                    EnableConVarName,
+                    "启用 trigger_gravity 重力触发修复",
+                    true,
+                    ConvarFlags.SERVER_CAN_EXECUTE);
+                _enabled = _enableConVar.Value;
+
                 InitializeSetGravityScaleFunction();
                 InstallGravityTouchHook();
                 InstallPrecacheHook();
                 InstallEndTouchHook();
 
+                core.Event.OnConVarValueChanged += OnConVarValueChanged;
                 core.Event.OnMapLoad += OnMapLoad;
+                core.Event.OnMapUnload += OnMapUnload;
 
-                logger.LogInformation($"{ServiceName} installed successfully");
+                logger.LogInformation("{ServiceName} installed successfully (Enabled={Enabled})", ServiceName, _enabled);
             }
             catch (Exception ex)
             {
@@ -81,9 +99,20 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                 _endTouchHook.RemoveHook(_endTouchHookId.Value);
             }
 
+            _gravityTouchHookId = null;
+            _precacheHookId = null;
+            _endTouchHookId = null;
+            _gravityTouchHook = null;
+            _precacheHook = null;
+            _endTouchHook = null;
+            _setGravityScaleFunc = null;
+
+            core.Event.OnConVarValueChanged -= OnConVarValueChanged;
             core.Event.OnMapLoad -= OnMapLoad;
+            core.Event.OnMapUnload -= OnMapUnload;
 
             _gravityMap.Clear();
+            _playerGravityStacks.Clear();
 
             logger.LogInformation($"{ServiceName} uninstalled");
         }
@@ -139,7 +168,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         {
             try
             {
-                // ��ȡ CTriggerGravity ���
+                // 获取 CTriggerGravity 虚表
                 var vtable = core.Memory.GetVTableAddress("server", "CTriggerGravity");
                 if (!vtable.HasValue)
                 {
@@ -147,7 +176,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                     return;
                 }
 
-                // ��ȡ Precache ƫ��
+                // 获取 Precache 偏移
                 var offset = core.GameData.GetOffset("CBaseEntity::Precache");
                 if (offset == -1)
                 {
@@ -155,7 +184,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                     return;
                 }
 
-                // ͨ�����+ƫ�ƴ��� Hook
+                // 通过虚表+偏移创建 Hook
                 _precacheHook = core.Memory.GetUnmanagedFunctionByVTable<CTriggerGravity_PrecacheDelegate>(vtable.Value, offset);
 
                 if (_precacheHook == null)
@@ -185,7 +214,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         {
             try
             {
-                // ��ȡ CTriggerGravity ���
+                // 获取 CTriggerGravity 虚表
                 var vtable = core.Memory.GetVTableAddress("server", "CTriggerGravity");
                 if (!vtable.HasValue)
                 {
@@ -193,7 +222,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                     return;
                 }
 
-                // ��ȡ EndTouch ƫ��
+                // 获取 EndTouch 偏移
                 var offset = core.GameData.GetOffset("CBaseEntity::EndTouch");
                 if (offset == -1)
                 {
@@ -201,7 +230,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                     return;
                 }
 
-                // ͨ�����+ƫ�ƴ��� Hook
+                // 通过虚表+偏移创建 Hook
                 _endTouchHook = core.Memory.GetUnmanagedFunctionByVTable<CTriggerGravity_EndTouchDelegate>(vtable.Value, offset);
 
                 if (_endTouchHook == null)
@@ -231,9 +260,43 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
 
         #region Hook Callbacks
 
+        private void OnConVarValueChanged(IOnConVarValueChanged @event)
+        {
+            if (_enableConVar is null || @event.ConVarName != _enableConVar.Name)
+            {
+                return;
+            }
+
+            if (!TryParseConVarBool(@event.NewValue, out var newValue))
+            {
+                logger.LogWarning("{ServiceName} 收到无法解析的 ConVar 值: {Value}", ServiceName, @event.NewValue);
+                return;
+            }
+
+            if (_enabled == newValue)
+            {
+                return;
+            }
+
+            _enabled = newValue;
+            if (!_enabled)
+            {
+                _playerGravityStacks.Clear();
+            }
+
+            logger.LogInformation("{ServiceName} 开关切换为 {Enabled}", ServiceName, _enabled);
+        }
+
         private void OnMapLoad(IOnMapLoadEvent @event)
         {
             _gravityMap.Clear();
+            _playerGravityStacks.Clear();
+        }
+
+        private void OnMapUnload(IOnMapUnloadEvent @event)
+        {
+            _gravityMap.Clear();
+            _playerGravityStacks.Clear();
         }
 
         /// <summary>
@@ -263,10 +326,17 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         /// </summary>
         private bool HandleGravityTouching(nint pEntity, nint pOther)
         {
+            if (!_enabled)
+            {
+                return false;
+            }
+
             try
             {
                 var entity = core.Memory.ToSchemaClass<CBaseEntity>(pEntity);
                 var other = core.Memory.ToSchemaClass<CBaseEntity>(pOther);
+                if (entity is null || !entity.IsValid || other is null || !other.IsValid)
+                    return false;
 
                 var entityId = GetEntityUnique(entity);
                 if (entityId == ENTITY_UNIQUE_INVALID)
@@ -280,6 +350,13 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
                 var pawn = other.As<CCSPlayerPawn>();
                 if (!pawn.Valid() || !pawn.IsPlayerAlive())
                     return false;
+
+                var pawnHandle = pawn.Entity?.EntityHandle.Raw ?? 0u;
+                var triggerHandle = entity.Entity?.EntityHandle.Raw ?? 0u;
+                if (pawnHandle != 0u && triggerHandle != 0u)
+                {
+                    PushOrUpdatePlayerGravity(pawnHandle, triggerHandle, gravity);
+                }
 
                 SetGravityScale(pawn, gravity);
 
@@ -298,27 +375,88 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl
         /// </summary>
         private void OnEndTouch(nint pEntity, nint pOther)
         {
+            if (!_enabled)
+            {
+                return;
+            }
+
             try
             {
                 var trigger = core.Memory.ToSchemaClass<CBaseEntity>(pEntity);
                 var other = core.Memory.ToSchemaClass<CBaseEntity>(pOther);
+                if (trigger is null || !trigger.IsValid || other is null || !other.IsValid)
+                    return;
 
-                // ֻ�������
+                // 只处理玩家
                 if (other.DesignerName != "player" || trigger.DesignerName != "trigger_gravity")
                     return;
                 var pawn = other.As<CCSPlayerPawn>();
                 if (!pawn.Valid() || !pawn.IsPlayerAlive())
                     return;
 
-                // �ָ�Ĭ������
-                SetGravityScale(pawn, DEFAULT_GRAVITY_SCALE);
+                var targetGravity = DEFAULT_GRAVITY_SCALE;
+                var pawnHandle = pawn.Entity?.EntityHandle.Raw ?? 0u;
+                var triggerHandle = trigger.Entity?.EntityHandle.Raw ?? 0u;
+                if (pawnHandle != 0u && triggerHandle != 0u)
+                {
+                    targetGravity = PopPlayerGravity(pawnHandle, triggerHandle);
+                }
 
-                logger.LogTrace("Restored default gravity on EndTouch");
+                // 若仍处于其他重叠重力区则恢复对应重力，否则恢复默认重力
+                SetGravityScale(pawn, targetGravity);
+
+                logger.LogTrace("Restored gravity {Gravity} on EndTouch", targetGravity);
             }
             catch (Exception ex)
             {
                 logger.LogError($"Error in OnEndTouch: {ex.Message}");
             }
+        }
+
+        private void PushOrUpdatePlayerGravity(uint pawnHandle, uint triggerHandle, float gravity)
+        {
+            if (!_playerGravityStacks.TryGetValue(pawnHandle, out var stack))
+            {
+                stack = new List<(uint, float)>(2);
+                _playerGravityStacks[pawnHandle] = stack;
+            }
+
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                if (stack[i].TriggerHandle == triggerHandle)
+                {
+                    stack.RemoveAt(i);
+                    break;
+                }
+            }
+
+            stack.Add((triggerHandle, gravity));
+        }
+
+        private float PopPlayerGravity(uint pawnHandle, uint triggerHandle)
+        {
+            if (!_playerGravityStacks.TryGetValue(pawnHandle, out var stack))
+            {
+                return DEFAULT_GRAVITY_SCALE;
+            }
+
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                var item = stack[i];
+                var hTrigger = new CHandle<CBaseEntity>(item.TriggerHandle);
+                if (item.TriggerHandle == triggerHandle || !hTrigger.IsValid || hTrigger.Value is null)
+                {
+                    stack.RemoveAt(i);
+                }
+            }
+
+            if (stack.Count == 0)
+            {
+                _playerGravityStacks.Remove(pawnHandle);
+                return DEFAULT_GRAVITY_SCALE;
+            }
+
+            return stack[^1].Gravity;
         }
 
         #endregion
