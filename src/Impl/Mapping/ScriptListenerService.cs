@@ -2,6 +2,8 @@
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.GameEventDefinitions;
+using SwiftlyS2.Shared.Players;
+using SwiftlyS2.Shared.SteamAPI;
 using ZombiEden.CS2.SwiftlyS2.Fixes.Interface;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl.Mapping;
@@ -39,7 +41,18 @@ public sealed class ScriptListenerService(ISwiftlyCore core, ILogger<ScriptListe
     private void OnClientSteamAuthorize(IOnClientSteamAuthorizeEvent @event)
     {
         var player = core.PlayerManager.GetPlayer(@event.PlayerId);
-        if (player is null || !player.IsValid || player.IsFakeClient || player.Controller is null)
+        if (player is null || player.IsFakeClient)
+            return;
+
+        var sessionId = player.SessionId;
+        if (sessionId == 0 || !core.PlayerManager.IsSessionIdValid(sessionId))
+            return;
+
+        var steamId = player.SteamID;
+        if (!new CSteamID(steamId).IsValid())
+            return;
+
+        if (!HasValidController(player))
             return;
 
         core.GameEvent.FireToServer<EventPlayerConnect>(e =>
@@ -48,7 +61,20 @@ public sealed class ScriptListenerService(ISwiftlyCore core, ILogger<ScriptListe
             e.UserId = player.Slot;
             e.Bot = false;
             // CS2 会剔除 logic_eventlistener 中的 xuid/networkid，且 JS 无法无损解析 uint64，因此写入自定义字符串键
-            e.Accessor.SetString("steam_id", player.UnauthorizedSteamID.ToString());
+            e.Accessor.SetString("steam_id", steamId.ToString());
         });
+    }
+
+    private static bool HasValidController(IPlayer player)
+    {
+        try
+        {
+            var controller = player.Controller;
+            return controller is not null && controller.IsValid;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }
