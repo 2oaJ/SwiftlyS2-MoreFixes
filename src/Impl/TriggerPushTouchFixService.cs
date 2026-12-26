@@ -1,6 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Memory;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
@@ -23,16 +22,6 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
     public override string ServiceName => "TriggerPushTouchFix";
     protected override string ConVarName => "cs2f_use_old_push";
     protected override string ConVarDescription => "使用csgo push";
-
-    protected override void OnInstall()
-    {
-        Core.Event.OnMapUnload += OnMapUnload;
-    }
-
-    protected override void OnUninstall()
-    {
-        Core.Event.OnMapUnload -= OnMapUnload;
-    }
 
     protected override void OnEnable()
     {
@@ -65,14 +54,6 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
     }
 
     protected override void OnDisable() => _touchDetour.Detach();
-
-    private void OnMapUnload(IOnMapUnloadEvent @event)
-    {
-        if (EnableConVar is not null)
-            EnableConVar.Value = EnableConVar.DefaultValue;
-
-        SetEnabledState(false);
-    }
 
     private static void ProcessTriggerPushTouch(
         CTriggerPush push,

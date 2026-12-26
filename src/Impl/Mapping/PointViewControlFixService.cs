@@ -25,6 +25,7 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
     {
         public string Name { get; } = name;
         public List<CHandle<CCSPlayerPawn>> Players { get; } = [];
+        public string? TargetCameraName { get; set; }
         public CHandle<CBaseEntity> TargetCameraHandle { get; set; } = CHandle<CBaseEntity>.Invalid;
     }
 
@@ -342,28 +343,39 @@ public sealed class PointViewControlFixService(ISwiftlyCore core, ILogger<PointV
 
     private static CHandle<CBaseEntity> ResolveTargetCameraHandle(CLogicRelay relay, ViewControlState vc)
     {
-        if (vc.TargetCameraHandle.IsValid)
-        {
-            var cached = vc.TargetCameraHandle.Value;
-            if (cached is not null && cached.IsValid && cached.Collision is not null)
-                return vc.TargetCameraHandle;
-        }
-
         var targetName = relay.Target;
         if (string.IsNullOrEmpty(targetName))
         {
+            vc.TargetCameraName = null;
             vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
             return CHandle<CBaseEntity>.Invalid;
+        }
+
+        // 复用缓存句柄前核对实体当前名称（并跳过通配符），避免摄像头改名后命中旧实体
+        if (vc.TargetCameraHandle.IsValid &&
+            !targetName.Contains('*') &&
+            string.Equals(vc.TargetCameraName, targetName, StringComparison.OrdinalIgnoreCase))
+        {
+            var cached = vc.TargetCameraHandle.Value;
+            if (cached is not null &&
+                cached.IsValid &&
+                cached.Collision is not null &&
+                string.Equals(cached.Entity?.Name, targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                return vc.TargetCameraHandle;
+            }
         }
 
         var target = GameFunctions.UTIL_FindEntityByName(null, targetName);
         if (target is null || !target.IsValid || target.Collision is null || target.Entity is null)
         {
+            vc.TargetCameraName = targetName;
             vc.TargetCameraHandle = CHandle<CBaseEntity>.Invalid;
             return CHandle<CBaseEntity>.Invalid;
         }
 
         var handle = new CHandle<CBaseEntity>(target.Entity.EntityHandle.Raw);
+        vc.TargetCameraName = targetName;
         vc.TargetCameraHandle = handle;
         return handle;
     }

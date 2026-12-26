@@ -1,8 +1,9 @@
-﻿using SwiftlyS2.Shared;
+using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes;
@@ -34,19 +35,43 @@ public static class Extensions
             ?? throw new InvalidOperationException("未找到 NativeCEntityKeyValues.GetValue 方法。");
     }
 
-    public static bool TryParseConVarBool(string? raw, out bool value)
+    /// <summary>
+    /// 安全解析 ConVar 布尔字符串值：支持 "1"、"0"、"true"、"false"（忽略前后空白与大小写），永不抛异常。
+    /// </summary>
+    public static bool TryParseConVarBool(string? rawValue, out bool value)
     {
-        if (bool.TryParse(raw, out value))
-            return true;
+        value = false;
+        if (string.IsNullOrWhiteSpace(rawValue))
+            return false;
 
-        if (int.TryParse(raw, out var numeric))
+        var trimmed = rawValue.AsSpan().Trim();
+        if (trimmed.Equals("1", StringComparison.Ordinal) ||
+            trimmed.Equals("true", StringComparison.OrdinalIgnoreCase))
         {
-            value = numeric != 0;
+            value = true;
             return true;
         }
 
-        value = false;
+        if (trimmed.Equals("0", StringComparison.Ordinal) ||
+            trimmed.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            value = false;
+            return true;
+        }
+
         return false;
+    }
+
+    /// <summary>
+    /// 安全解析 ConVar 整数字符串值（忽略前后空白），永不抛异常。
+    /// </summary>
+    public static bool TryParseConVarInt(string? rawValue, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(rawValue))
+            return false;
+
+        return int.TryParse(rawValue.AsSpan().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
     }
 
     public static uint HashHammerUniqueId(string? hammerUniqueId)
@@ -112,11 +137,23 @@ public static class Extensions
 
     public static void Disarm(this CBasePlayerWeapon weapon)
     {
-        ref var globals = ref _core!.Engine.GlobalVars;
+        if (_core is null)
+            return;
+
+        int tickCount;
+        try
+        {
+            tickCount = _core.Engine.GlobalVars.TickCount;
+        }
+        catch
+        {
+            return;
+        }
+
         ref var nextPrimaryAttackTick = ref weapon.NextPrimaryAttackTick.Value;
         ref var nextSecondaryAttackTick = ref weapon.NextSecondaryAttackTick.Value;
 
-        int disarmUntil = globals.TickCount + 24;
+        int disarmUntil = tickCount + 24;
         nextPrimaryAttackTick = int.Max(nextPrimaryAttackTick, disarmUntil);
         nextSecondaryAttackTick = int.Max(nextSecondaryAttackTick, disarmUntil);
     }

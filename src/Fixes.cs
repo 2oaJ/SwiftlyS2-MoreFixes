@@ -47,6 +47,14 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
             AddFixService<MathCounterFixService>(services, factories);
             AddFixService<ScriptListenerService>(services, factories);
 
+            // ZE/TTT 新增原生修复服务
+            AddFixService<IDamageFixService, DamageFixService>(services, factories);
+            AddFixService<ISocialMuteClearFixService, SocialMuteClearFixService>(services, factories);
+            AddFixService<IMapMigrationsFixService, MapMigrationsFixService>(services, factories);
+            AddFixService<INoBlockFixService, NoBlockFixService>(services, factories);
+            AddFixService<ICustomIOFixService, CustomIOFixService>(services, factories);
+            AddFixService<IUseOpensBuyMenuFixService, UseOpensBuyMenuFixService>(services, factories);
+
             _serviceProvider = services.BuildServiceProvider();
 
             foreach (var (name, factory) in factories)
@@ -104,6 +112,16 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
         {
             services.AddSingleton<TImplementation>();
             factories.Add((typeof(TImplementation).Name, static sp => sp.GetRequiredService<TImplementation>()));
+        }
+
+        private static void AddFixService<TService, TImplementation>(
+            IServiceCollection services,
+            ICollection<(string Name, Func<IServiceProvider, IGameFixService> Factory)> factories)
+            where TService : class, IGameFixService
+            where TImplementation : class, TService
+        {
+            services.AddSingleton<TService, TImplementation>();
+            factories.Add((typeof(TImplementation).Name, static sp => sp.GetRequiredService<TService>()));
         }
     }
 }
