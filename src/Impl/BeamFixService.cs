@@ -34,17 +34,25 @@ public unsafe sealed class BeamFixService(ISwiftlyCore core, ILogger<BeamFixServ
             cBeam.Teleport(*position, null, null);
         });
 
-        _endPosDetour.AttachBySignature(Core, "SetBeamEndPos", next => (beam, position) =>
+        try
         {
-            if (!TryGetUnparentedBeam(beam, position, out var cBeam))
+            _endPosDetour.AttachBySignature(Core, "SetBeamEndPos", next => (beam, position) =>
             {
-                next()(beam, position);
-                return;
-            }
+                if (!TryGetUnparentedBeam(beam, position, out var cBeam))
+                {
+                    next()(beam, position);
+                    return;
+                }
 
-            cBeam.EndPos = *position;
-            cBeam.EndPosUpdated();
-        });
+                cBeam.EndPos = *position;
+                cBeam.EndPosUpdated();
+            });
+        }
+        catch
+        {
+            _originDetour.Detach();
+            throw;
+        }
     }
 
     protected override void OnDisable()

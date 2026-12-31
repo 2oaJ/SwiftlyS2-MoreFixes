@@ -9,6 +9,11 @@
     "windows": 147,
     "linux": 144
   },
+  "CBaseEntity::EndTouch": {
+    // 对齐 CS2 2026-09-23+ 虚表偏移与 SwiftlyS2 核心 gamedata（相对 Use +5 / Linux 151）。
+    "windows": 152,
+    "linux": 151
+  },
   "CBaseEntity::Precache": {
     "windows": 7,
     "linux": 8
@@ -19,7 +24,7 @@
     "linux": 162
   },
   "CVPhys2World::GetTouchingList": {
-    "windows": 121,
-    "linux": 121
+    "windows": 122,
+    "linux": 122
   }
 }

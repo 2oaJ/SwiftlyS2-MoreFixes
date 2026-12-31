@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.EntitySystem;
 using SwiftlyS2.Shared.Events;
@@ -18,7 +18,6 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
 /// </summary>
 public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixService> logger) : IGameFixService
 {
-    private delegate void CGamePlayerEquip__Precache_t(nint self, CEntityPrecacheContext* pContext);
     private delegate void CGamePlayerEquip__Use_t(nint self, InputData_t* inputData);
 
     private const int MaxEquipmentsSize = 32;
@@ -27,7 +26,7 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
 
     public string ServiceName => "StripFix";
 
-    private readonly ManagedDetour<CGamePlayerEquip__Precache_t> _precacheDetour = new();
+    private readonly ManagedDetour<CBaseEntityPrecacheDelegate> _precacheDetour = new();
     private readonly ManagedDetour<CGamePlayerEquip__Use_t> _useDetour = new();
     private readonly Dictionary<uint, HashSet<gear_slot_t>> _playerEquipDict = [];
     private readonly string?[] _precacheValuesScratch = new string?[MaxEquipmentsSize];
@@ -186,7 +185,7 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
         }
         else if (string.Equals(inputName, "TriggerForActivatedPlayer", StringComparison.OrdinalIgnoreCase))
         {
-            if (!HandleTriggerForActivatedPlayer(equip, ctx.Params.Activator?.Address, ctx.Params.VariantValue))
+            if (!HandleTriggerForActivatedPlayer(equip, ctx.Params.Activator?.Address, ref ctx.Params))
                 ctx.SetHookResult(HookResult.Stop);
         }
     }
@@ -223,13 +222,17 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
     private bool HandleTriggerForActivatedPlayer(
         CGamePlayerEquip entity,
         nint? pActivator,
-        in CVariant<CVariantDefaultAllocator> value)
+        ref AcceptInputEntityParams hookParams)
     {
         if (!pActivator.HasValue || pActivator.Value == 0)
             return true;
 
         var caller = core.EntitySystem.GetEntityByAddress(pActivator.Value);
-        if (caller is not CCSPlayerPawn pawn || !pawn.Valid())
+        var pawn = caller as CCSPlayerPawn;
+        if (pawn is null && caller is CCSPlayerController ctrl && ctrl.IsValid)
+            pawn = ctrl.PlayerPawn.Value;
+
+        if (!pawn.Valid())
             return true;
 
         ApplyStripFlags(pawn, entity);
@@ -238,13 +241,30 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
         if (itemServices is null)
             return true;
 
-        if (value.TryGetString(out var weaponName) && !string.IsNullOrEmpty(weaponName) && weaponName != "(null)")
+        if (TryReadVariantString(ref hookParams, out var weaponName) && !string.IsNullOrEmpty(weaponName) && weaponName != "(null)")
         {
             itemServices.GiveItem(weaponName);
             return false;
         }
 
         return true;
+    }
+
+    private static bool TryReadVariantString(ref AcceptInputEntityParams hookParams, out string? value)
+    {
+        try
+        {
+            ref var variant = ref hookParams.VariantValue;
+            if (variant.TryGetString(out value))
+                return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // 无参 TriggerForActivatedPlayer 底层 _variant 为空指针，访问 VariantValue 会抛 InvalidOperationException，静默视为无覆盖武器名
+        }
+
+        value = null;
+        return false;
     }
 
     private void ApplyStripFlags(CCSPlayerPawn pawn, CGamePlayerEquip entity)
@@ -272,8 +292,10 @@ public unsafe sealed class StripFixService(ISwiftlyCore core, ILogger<StripFixSe
             return;
 
         _removeWeaponsScratch.Clear();
-        foreach (var hWeapon in weaponService.MyWeapons)
+        var myWeapons = weaponService.MyWeapons;
+        for (int i = 0; i < myWeapons.Count; i++)
         {
+            var hWeapon = myWeapons[i];
             var weapon = hWeapon.Value?.As<CCSWeaponBase>();
             var vData = weapon?.WeaponBaseVData;
             if (weapon is not null && vData is not null && stripSet.Contains(vData.GearSlot))

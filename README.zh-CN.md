@@ -56,16 +56,17 @@
 | ------------------------------------------ | ----------------------------------------------------------------------- | --------- | ------------------ |
 | `sw_patch_server_movement_unlock_enable` | 启用 `ServerMovementUnlock` GameData 补丁（关闭会撤销已应用的补丁）   | `true`  | SERVER_CAN_EXECUTE |
 | `sw_patch_fix_water_floor_jump_enable`   | 启用 `FixWaterFloorJump` GameData 补丁（关闭会撤销已应用的补丁）      | `true`  | SERVER_CAN_EXECUTE |
-| `cs2f_use_old_push`                      | 是否使用 CSGO 风格的旧推动机制                                          | `false` | SERVER_CAN_EXECUTE |
+| `sw_gravity_touch_fix_enable`            | 启用 `trigger_gravity` 重力触发修复                                     | `true`  | SERVER_CAN_EXECUTE |
+| `cs2f_use_old_push`                      | 是否使用 CSGO 风格的旧推动机制（换图自动重置为 `false`）                | `false` | SERVER_CAN_EXECUTE |
 | `sw_gameuifix_enable`                    | 启用 `game_ui` 代理实体修复                                           | `false` | SERVER_CAN_EXECUTE |
 | `sw_pointviewcontrolfix_enable`          | 启用 `point_viewcontrol` 代理实体修复                                 | `true`  | SERVER_CAN_EXECUTE |
 | `sw_block_particle_msgs_enable`          | 拦截 `CUserMsg_ParticleManager` 消息以缓解客户端卡顿/闪退，实验性功能 | `false` | SERVER_CAN_EXECUTE |
 | `sw_beam_fix_enable`                    | 启用未父级化 beam/laser 无限循环修复                                  | `true`  | SERVER_CAN_EXECUTE |
-| `sw_teleport_borken_fix_enable`          | 启用玩家 Teleport 角度修复                                             | `true`  | SERVER_CAN_EXECUTE |
+| `sw_teleport_borken_fix_enable`          | 启用玩家 Teleport 角度修复                                              | `true`  | SERVER_CAN_EXECUTE |
 | `sw_shuffle_player_physics_sim`          | 启用模拟 CSGO 风格的随机实体碰撞                                        | `false` | SERVER_CAN_EXECUTE |
 | `sw_disable_subtick_movement`            | 禁用Subtick移动                                                         | `false` | SERVER_CAN_EXECUTE |
 | `sw_disable_subtick_shooting`            | 禁用Subtick射击                                                         | `false` | SERVER_CAN_EXECUTE |
-| `sw_map_steamids_enable`                 | 启用 steamid 过滤                                                       | `true`  | SERVER_CAN_EXECUTE |
+| `sw_map_steamids_enable`                 | 启用 steamid 过滤（兼容别名 `cs2f_map_steamids_enable`）                | `true`  | SERVER_CAN_EXECUTE |
 | `sw_mathcounterfix_enable`               | 启用 math_counter 浮点传值修复                                           | `true`  | SERVER_CAN_EXECUTE |
 
 ## 🛡️ 要求

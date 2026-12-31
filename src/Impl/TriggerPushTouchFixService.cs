@@ -1,9 +1,10 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Memory;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
+using System.Runtime.InteropServices;
 
 namespace ZombiEden.CS2.SwiftlyS2.Fixes.Impl;
 
@@ -14,6 +15,9 @@ public sealed class TriggerPushTouchFixService(ISwiftlyCore core, ILogger<Trigge
     : ToggleableGameFixServiceBase(core, logger)
 {
     private delegate void TriggerPushTouchDelegate(nint push, nint other);
+    // 原生 CBaseTrigger::PassesTriggerFilters 返回 1 字节 bool（false 路径仅执行 xor al, al，eax 高 24 位可能非零），
+    // 必须显式按 UnmanagedType.I1 封送，避免默认 4 字节 BOOL 将 false 误判为 true。
+    [return: MarshalAs(UnmanagedType.I1)]
     private delegate bool PassesTriggerFiltersDelegate(nint trigger, nint entity);
 
     private const int SolidFlagNotSolid = 0x0004;
