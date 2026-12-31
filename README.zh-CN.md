@@ -47,8 +47,9 @@
 | **Physics Sim Fix**       | ShufflePlayerPhysicsSimFix      |  ✅  | 模拟 CSGO 风格的随机实体碰撞                                    |
 | **subtick service**       | subtick movement disable        |  ✅  |                                                                 |
 |                                 | subtick shooting disable        |  ✅  |                                                                 |
+| **Optional Gameplay Fixes** | SocialMuteClearFix              |  ✅  | 清除社交禁言标志，默认关闭                                      |
 
-- KeyValueFix请使用专为SwiftlyS2移植的[CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2)
+- KeyValueFix 请使用专为 SwiftlyS2 移植的 [CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2)。
 
 ## ⚙️ ConVars
 
@@ -68,6 +69,7 @@
 | `sw_disable_subtick_shooting`            | 禁用Subtick射击                                                         | `false` | SERVER_CAN_EXECUTE |
 | `sw_map_steamids_enable`                 | 启用 steamid 过滤（兼容别名 `cs2f_map_steamids_enable`）                | `true`  | SERVER_CAN_EXECUTE |
 | `sw_mathcounterfix_enable`               | 启用 math_counter 浮点传值修复                                           | `true`  | SERVER_CAN_EXECUTE |
+| `sw_clear_social_mute_enable`            | 启用社交禁言标志清除                                                    | `false` | SERVER_CAN_EXECUTE |
 
 ## 🛡️ 要求
 

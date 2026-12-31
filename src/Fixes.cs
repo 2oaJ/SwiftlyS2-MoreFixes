@@ -47,6 +47,9 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
             AddFixService<MathCounterFixService>(services, factories);
             AddFixService<ScriptListenerService>(services, factories);
 
+            // 可选修复服务（默认关闭，按需开启）
+            AddFixService<SocialMuteClearFixService>(services, factories);
+
             _serviceProvider = services.BuildServiceProvider();
 
             foreach (var (name, factory) in factories)

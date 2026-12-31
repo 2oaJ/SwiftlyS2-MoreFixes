@@ -47,8 +47,9 @@
 | **Physics Sim Fix**       | ShufflePlayerPhysicsSimFix      |   ✅   | Shuffles active physics touching links to reduce player collision ordering bias  |
 | **subtick service**       | subtick movement disable        |   ✅   |                                                                                  |
 |                                 | subtick shooting disable        |   ✅   |                                                                                  |
+| **Optional Gameplay Fixes** | SocialMuteClearFix              |   ✅   | Clears communication abuse mute flags; disabled by default                       |
 
-For KeyValue fixes, use the SwiftlyS2-specific [CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2).
+For KeyValue / CustomIO fixes, please use the dedicated SwiftlyS2 plugin [CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2).
 
 ## ConVars
 
@@ -68,6 +69,7 @@ For KeyValue fixes, use the SwiftlyS2-specific [CS2-CustomIO-For-SW2](https://gi
 | `sw_disable_subtick_shooting`            | Disables subtick shooting.                                                                 | `false` | SERVER_CAN_EXECUTE |
 | `sw_map_steamids_enable`                 | Whether to make Steam IDs available to maps (compat alias: `cs2f_map_steamids_enable`).    | `true`  | SERVER_CAN_EXECUTE |
 | `sw_mathcounterfix_enable`               | Enables math_counter float value output fix.                                               | `true`  | SERVER_CAN_EXECUTE |
+| `sw_clear_social_mute_enable`            | Clears communication abuse mute flags on players.                                          | `false` | SERVER_CAN_EXECUTE |
 
 ## Requirements
 
