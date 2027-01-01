@@ -24,7 +24,7 @@
 
 | 功能分类                        | 功能名称                        | 状态 | 说明                                                            |
 | ------------------------------- | ------------------------------- | :--: | --------------------------------------------------------------- |
-| **GameData Patchs**       | ServerMovementUnlock            |  ✅  |                                                                 |
+| **GameData Patches**      | ServerMovementUnlock            |  ✅  |                                                                 |
 |                                 | FixWaterFloorJump               |  ✅  |                                                                 |
 | **Push Fix**              | TriggerPushFix                  |  ✅  |                                                                 |
 | **trigger_gravity Fix**   | Precache Hook                   |  ✅  |                                                                 |
@@ -77,18 +77,37 @@
 
 ## 🛡️ 要求
 
-- [SwiftlyS2](https://github.com/swiftly-solution/swiftlys2) (不低于 `v1.4.2-beta.25`)
+- **SwiftlyS2**：[SwiftlyS2](https://github.com/swiftly-solution/swiftlys2)（建议 `v1.6.1` 或更高版本，对应 `.NET 10` x64 运行时）
+- **服务端平台**：CS2 专用服务器（Windows x64 / Linux x64）
+  - `FieldPathCacheFix` 依赖原生库 `resources/native/zed_fixes_native.dll`，仅支持 Windows x64。
+  - `SteamBanRefreshFix` 及其他修复支持 Windows / Linux。
+- **从源码构建（可选）**：[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（`x64`）；Windows 下自动编译原生库需要 CMake 与支持 C++23 的 MSVC 工具链（如需跳过原生构建，可传入 `-p:SkipNativeBuild=true`）。
 
 ## 🔧 安装
 
-1. 从最新发行版下载插件
-2. 提取文件夹至 `addons/swiftly/plugins/`
-3. 文件夹结构应为：`addons/swiftly/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/`
-4. 启动服务器
+1. 从 [Releases](https://github.com/2oaJ/SwiftlyS2-MoreFixes/releases) 下载最新发行版压缩包；或从源码执行 `dotnet build ZombiEden.CS2.SwiftlyS2.Fixes.csproj -c Release`，在 `bin/Release/net10.0/` 获取构建产物。
+2. 将产物解压或复制到 `game/csgo/addons/swiftlys2/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/`，确保完整保留 `resources/` 目录。
+3. 最终目录结构应如下：
+
+```text
+game/csgo/addons/swiftlys2/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/
+├── ZombiEden.CS2.SwiftlyS2.Fixes.dll
+├── ZombiEden.CS2.SwiftlyS2.Fixes.deps.json
+└── resources/
+    ├── gamedata/
+    │   ├── offsets.jsonc
+    │   ├── patches.jsonc
+    │   └── signatures.jsonc
+    └── native/
+        └── zed_fixes_native.dll   # 仅 Windows 需要（FieldPathCacheFix）
+```
+
+4. 启动或重启服务器加载插件；热更新替换文件后，也可在服务端控制台执行 `sw plugins reload ZombiEden.CS2.SwiftlyS2.Fixes` 重新加载。
+5. 使用 `sw plugins list` 确认插件处于已加载状态。
 
 ## ✅ 稳定性验证
 
-在 **40+ 人的服务器** 上进行了充分测试，
+在 **40+ 人的服务器** 上进行了充分测试。
 
 ### 测试地图：
 

@@ -77,14 +77,33 @@ For KeyValue / CustomIO fixes, please use the dedicated SwiftlyS2 plugin [CS2-Cu
 
 ## Requirements
 
-- [SwiftlyS2](https://github.com/swiftly-solution/swiftlys2) `v1.4.2-beta.25` or newer
+- **SwiftlyS2**: [SwiftlyS2](https://github.com/swiftly-solution/swiftlys2) (`v1.6.1` or newer recommended, `.NET 10` x64 runtime)
+- **Server Platform**: CS2 Dedicated Server (Windows x64 / Linux x64)
+  - `FieldPathCacheFix` requires the native library `resources/native/zed_fixes_native.dll` and is Windows x64 only.
+  - `SteamBanRefreshFix` and all other fixes support both Windows and Linux.
+- **Building from source (optional)**: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`x64`); on Windows, automatically building the native library requires CMake and a C++23-capable MSVC toolchain (pass `-p:SkipNativeBuild=true` to skip the native build).
 
 ## Installation
 
-1. Download the plugin from the latest release.
-2. Extract the folder into `addons/swiftly/plugins/`.
-3. The final path should be `addons/swiftly/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/`.
-4. Start the server.
+1. Download the latest archive from [Releases](https://github.com/2oaJ/SwiftlyS2-MoreFixes/releases), or build from source with `dotnet build ZombiEden.CS2.SwiftlyS2.Fixes.csproj -c Release` and take the output from `bin/Release/net10.0/`.
+2. Extract or copy the files into `game/csgo/addons/swiftlys2/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/`, keeping the `resources/` directory intact.
+3. The final directory layout should look like:
+
+```text
+game/csgo/addons/swiftlys2/plugins/ZombiEden.CS2.SwiftlyS2.Fixes/
+├── ZombiEden.CS2.SwiftlyS2.Fixes.dll
+├── ZombiEden.CS2.SwiftlyS2.Fixes.deps.json
+└── resources/
+    ├── gamedata/
+    │   ├── offsets.jsonc
+    │   ├── patches.jsonc
+    │   └── signatures.jsonc
+    └── native/
+        └── zed_fixes_native.dll   # Windows only (FieldPathCacheFix)
+```
+
+4. Start or restart the server to load the plugin; after replacing files during a hot update, you can also run `sw plugins reload ZombiEden.CS2.SwiftlyS2.Fixes` in the server console.
+5. Run `sw plugins list` to verify the plugin is loaded.
 
 ## Stability Notes
 
@@ -94,7 +113,7 @@ Tested on servers with more than 40 players.
 
 - workshopid:3473359782 (`mg_kirbys_brawl`)
 - workshopid:3469210194 (`mg_16_battles`)
-- workshopid:3293887607(`mg_dobaba_t`)
+- workshopid:3293887607 (`mg_dobaba_t`)
 - workshopid:3327928867(`mg_fiery_t`)
 
 ## Credits
