@@ -13,3 +13,11 @@ x86/
 *.user
 *.userosscache
 *.sln.docstates
+
+# Native build artifacts
+native/build/
+src/resources/native/*.dll
+src/resources/native/*.so
+src/resources/native/*.pdb
+src/resources/native/*.lib
+src/resources/native/*.exp

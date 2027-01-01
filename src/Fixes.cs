@@ -12,7 +12,7 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
         Id = "ZombiEden.CS2.SwiftlyS2.Fixes",
         Name = "ZombiEden Fixes",
         Author = "ZombiEden",
-        Version = "1.1.8",
+        Version = "1.1.9",
         Description = "僵尸乐园 Fixes",
         Website = "https://zombieden.cn"
     )]
@@ -46,6 +46,8 @@ namespace ZombiEden.CS2.SwiftlyS2.Fixes
             AddFixService<BeamFixService>(services, factories);
             AddFixService<MathCounterFixService>(services, factories);
             AddFixService<ScriptListenerService>(services, factories);
+            AddFixService<FieldPathCacheFixService>(services, factories);
+            AddFixService<SteamBanRefreshFixService>(services, factories);
 
             // 可选修复服务（默认关闭，按需开启）
             AddFixService<SocialMuteClearFixService>(services, factories);

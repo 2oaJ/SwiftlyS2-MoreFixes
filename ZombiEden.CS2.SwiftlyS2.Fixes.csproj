@@ -6,6 +6,9 @@
 		<Nullable>enable</Nullable>
 		<PlatformTarget>x64</PlatformTarget>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<DefaultItemExcludes>$(DefaultItemExcludes);native\build\**;native\src\**;native\include\**;native\tests\**</DefaultItemExcludes>
+		<_NativeBuildConfig Condition="'$(Configuration)' == 'Debug'">Debug</_NativeBuildConfig>
+		<_NativeBuildConfig Condition="'$(_NativeBuildConfig)' == ''">Release</_NativeBuildConfig>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -13,10 +16,55 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Content Include="src/resources/**/*">
+		<Content Include="src/resources/**/*" Exclude="src/resources/native/**">
 			<TargetPath>resources\%(RecursiveDir)%(Filename)%(Extension)</TargetPath>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</Content>
 	</ItemGroup>
+
+	<ItemGroup>
+		<NativeExtensionInputs Include="native/CMakeLists.txt;native/include/**/*.h;native/src/**/*.cpp;native/src/**/*.hpp" />
+	</ItemGroup>
+
+	<Target Name="BuildNativeExtension"
+			Condition="'$(OS)' == 'Windows_NT' And '$(SkipNativeBuild)' != 'true'"
+			Inputs="@(NativeExtensionInputs)"
+			Outputs="$(MSBuildProjectDirectory)\native\build\$(_NativeBuildConfig)\zed_fixes_native.dll">
+		<PropertyGroup>
+			<_NativeCMakeExe Condition="Exists('C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe')">C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe</_NativeCMakeExe>
+			<_NativeCMakeExe Condition="'$(_NativeCMakeExe)' == ''">cmake</_NativeCMakeExe>
+		</PropertyGroup>
+		<Exec Condition="!Exists('$(MSBuildProjectDirectory)\native\build\CMakeCache.txt')"
+			  Command="&quot;$(_NativeCMakeExe)&quot; -S &quot;$(MSBuildProjectDirectory)\native&quot; -B &quot;$(MSBuildProjectDirectory)\native\build&quot; -A x64" />
+		<Exec Command="&quot;$(_NativeCMakeExe)&quot; --build &quot;$(MSBuildProjectDirectory)\native\build&quot; --config $(_NativeBuildConfig) --target zed_fixes_native -- /p:TrackFileAccess=false" />
+	</Target>
+
+	<Target Name="SyncNativeExtensionToResources"
+			Condition="'$(OS)' == 'Windows_NT' And '$(SkipNativeBuild)' != 'true'"
+			DependsOnTargets="BuildNativeExtension">
+		<Copy SourceFiles="$(MSBuildProjectDirectory)\native\build\$(_NativeBuildConfig)\zed_fixes_native.dll"
+			  DestinationFolder="$(MSBuildProjectDirectory)\src\resources\native"
+			  SkipUnchangedFiles="true"
+			  Condition="Exists('$(MSBuildProjectDirectory)\native\build\$(_NativeBuildConfig)\zed_fixes_native.dll')" />
+	</Target>
+
+	<Target Name="IncludeNativeExtensionContent"
+			BeforeTargets="AssignTargetPaths"
+			DependsOnTargets="SyncNativeExtensionToResources">
+		<ItemGroup>
+			<Content Include="$(MSBuildProjectDirectory)\src\resources\native\zed_fixes_native.dll"
+					 Condition="Exists('$(MSBuildProjectDirectory)\src\resources\native\zed_fixes_native.dll')">
+				<TargetPath>resources\native\zed_fixes_native.dll</TargetPath>
+				<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+				<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			</Content>
+			<Content Include="$(MSBuildProjectDirectory)\src\resources\native\zed_fixes_native.so"
+					 Condition="Exists('$(MSBuildProjectDirectory)\src\resources\native\zed_fixes_native.so')">
+				<TargetPath>resources/native/zed_fixes_native.so</TargetPath>
+				<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+				<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			</Content>
+		</ItemGroup>
+	</Target>
 
 </Project>

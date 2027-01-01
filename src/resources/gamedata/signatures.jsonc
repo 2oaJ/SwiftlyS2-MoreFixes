@@ -56,5 +56,14 @@
     "lib": "server",
     "windows": "48 8B C4 48 89 58 ? 57 48 81 EC ? ? ? ? 0F 29 70 ? 48 8B FA 0F 29 78 ? 48 8B D9",
     "linux": "55 48 89 E5 41 57 41 56 41 55 41 54 49 89 F4 53 48 89 FB 48 81 EC ? ? ? ? 66 0F 1F 44 00"
+  },
+  // server.dll / libserver.so GameSystem_Think_CheckSteamBan（上游 Source2ZE/CS2Fixes）：
+  // Windows：+0x10..+0x17 为 44 8B 60 58 45 85 E4 7F 3B，将 0x7F(jg) 改为 0xEB(jmp)；
+  // Linux：44 8B 68 ?? 45 85 ED 0F 8E ?? ?? ?? ?? 8B 15，将 6 字节 0F 8E(jle rel32) 改为 6×0x90(NOP)，
+  // 以跳过每约 30 秒同步调用 ISteamGameServer 导致的 66~68ms 主线程阻塞。
+  "GameSystem_Think_CheckSteamBan": {
+    "lib": "server",
+    "windows": "41 54 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 44 8B 60",
+    "linux": "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC ? 48 8B 05 ? ? ? ? 44 8B 68 ? 45 85 ED 0F 8E ? ? ? ? 8B 15"
   }
 }

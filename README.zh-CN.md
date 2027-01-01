@@ -48,6 +48,8 @@
 | **subtick service**       | subtick movement disable        |  ✅  |                                                                 |
 |                                 | subtick shooting disable        |  ✅  |                                                                 |
 | **Optional Gameplay Fixes** | SocialMuteClearFix              |  ✅  | 清除社交禁言标志，默认关闭                                      |
+| **Performance Fixes**       | FieldPathCacheFix               |  ✅  | 原生无锁双缓存（`FieldPathLookup` / `FieldPathFindOrAdd`），仅 Windows |
+|                             | SteamBanRefreshFix              |  ✅  | 内联跳过 `CheckSteamBan` 定期同步阻塞（Windows `jg→jmp` / Linux `jle→6×NOP`） |
 
 - KeyValueFix 请使用专为 SwiftlyS2 移植的 [CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2)。
 
@@ -70,6 +72,8 @@
 | `sw_map_steamids_enable`                 | 启用 steamid 过滤（兼容别名 `cs2f_map_steamids_enable`）                | `true`  | SERVER_CAN_EXECUTE |
 | `sw_mathcounterfix_enable`               | 启用 math_counter 浮点传值修复                                           | `true`  | SERVER_CAN_EXECUTE |
 | `sw_clear_social_mute_enable`            | 启用社交禁言标志清除                                                    | `false` | SERVER_CAN_EXECUTE |
+| `sw_fieldpath_cache_enable`              | 启用原生无锁 `FieldPathLookup` / `FieldPathFindOrAdd` 缓存（仅 Windows）| `true`  | SERVER_CAN_EXECUTE |
+| `sw_patch_skip_steam_ban_refresh_enable` | 跳过 `CheckSteamBan` 定期同步刷新 `steamclient` 阻塞（Windows/Linux）   | `true`  | SERVER_CAN_EXECUTE |
 
 ## 🛡️ 要求
 

@@ -48,6 +48,8 @@
 | **subtick service**       | subtick movement disable        |   ✅   |                                                                                  |
 |                                 | subtick shooting disable        |   ✅   |                                                                                  |
 | **Optional Gameplay Fixes** | SocialMuteClearFix              |   ✅   | Clears communication abuse mute flags; disabled by default                       |
+| **Performance Fixes**       | FieldPathCacheFix               |   ✅   | Native lock-free dual cache (`FieldPathLookup` / `FieldPathFindOrAdd`), Windows only |
+|                             | SteamBanRefreshFix              |   ✅   | Inline patch skipping `CheckSteamBan` synchronous `steamclient` stall (Windows `jg→jmp` / Linux `jle→6×NOP`) |
 
 For KeyValue / CustomIO fixes, please use the dedicated SwiftlyS2 plugin [CS2-CustomIO-For-SW2](https://github.com/himenekocn/CS2-CustomIO-For-SW2).
 
@@ -70,6 +72,8 @@ For KeyValue / CustomIO fixes, please use the dedicated SwiftlyS2 plugin [CS2-Cu
 | `sw_map_steamids_enable`                 | Whether to make Steam IDs available to maps (compat alias: `cs2f_map_steamids_enable`).    | `true`  | SERVER_CAN_EXECUTE |
 | `sw_mathcounterfix_enable`               | Enables math_counter float value output fix.                                               | `true`  | SERVER_CAN_EXECUTE |
 | `sw_clear_social_mute_enable`            | Clears communication abuse mute flags on players.                                          | `false` | SERVER_CAN_EXECUTE |
+| `sw_fieldpath_cache_enable`              | Enables native lock-free `FieldPathLookup` / `FieldPathFindOrAdd` caches (Windows only).   | `true`  | SERVER_CAN_EXECUTE |
+| `sw_patch_skip_steam_ban_refresh_enable` | Skips `CheckSteamBan` periodic synchronous `steamclient` refresh stall (Windows/Linux).    | `true`  | SERVER_CAN_EXECUTE |
 
 ## Requirements
 
